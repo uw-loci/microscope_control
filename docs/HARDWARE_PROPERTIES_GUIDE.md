@@ -287,6 +287,19 @@ reconstruction:
 
 `hardware/health.py` records which part of the microscope is not answering, for the command server's `HWSTAT` reply. It probes nothing: it learns only from calls that happen anyway. `PycromanagerCamera` records each snap as a success or failure of `camera`, and a failure that looks like a Micro-Manager bridge timeout (`is_bridge_timeout`: timeout or ZMQ errors) also counts against `micromanager`; the stage position cache does the same for bridge timeouts on its reads. A part is failing from its first failure after a success until its next success, with the time of that first failure (`since`), the count and the last message. `health.snapshot(stage_cache)` returns all three parts as plain dicts; the stage part comes from the stage cache's own `down_status()` (failing after 3 failed reads in a row) and carries `known: false` when there is no stage cache. The module-level `health` object is the one tracker the server and the hardware classes share.
 
+### Exposure Read-Back (`PycromanagerCamera.set_exposure`)
+
+`PycromanagerCamera.set_exposure` sets the exposure, waits for the device, reads the exposure back
+with `core.get_exposure()` and raises `CameraExposureError` (`hardware/camera/base.py`) when the
+two differ by more than 5% of the request or 0.05 ms, whichever is larger. The tolerance covers a
+sensor's own steps (141.5 ms reads back as 141.508 on a Hamamatsu Flash4); it does not cover a
+camera that ignores or clamps the request. The failure is also recorded against `camera` in
+`hardware/health.py`. An exposure that cannot be read back, or is not a number, is logged and
+accepted. `JAICamera` and the laser-scanning camera set exposure their own way and are not
+checked. A Micro-Manager device error (`Error in device "..."`) inside a focus sweep is logged at
+ERROR, so the command server's error feed carries it to QPSC; other sweep-step failures stay
+warnings.
+
 ### How Properties Are Used in QPSC
 
 | Feature | Device | Property | Code Location |

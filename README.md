@@ -151,6 +151,7 @@ Automated pytest-compatible unit tests are located in the `tests/` directory:
 - **`tests/test_tissue_detection.py`** - Tests for empty region detection algorithms
 - **`tests/test_coordinate_validation.py`** - Tests for stage safety checks
 - **`tests/test_config_manager.py`** - Tests for configuration management
+- **`tests/test_exposure_readback.py`** - Tests that `PycromanagerCamera.set_exposure` raises when the camera reports another exposure, accepts sensor quantization and an unreadable exposure, and that binnings are read from a Java vector that is not iterable
 - **`tests/test_per_detector.py`** - Tests for `apply_detector_overlay`, which merges the active camera's `per_detector` values into a config (one config per microscope; `ConfigManager.active_detector` applies it on every load)
 - **`tests/test_hardware_health.py`** - Tests for the hardware health tracker behind `HWSTAT` (failing from the first failure to the next success, bridge-timeout detection, the stage part from the stage cache)
 - **`tests/test_profile_resolution.py`** - Tests for `resolve_profile_key` (the acquisition profile for a modality, objective and camera; QPSC's `resolveProfileKey` applies the same rule) and for `apply_mode_setup` continuing when a profile's camera is not loaded in Micro-Manager
