@@ -14,6 +14,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class CameraExposureError(RuntimeError):
+    """The camera reports a different exposure than the one it was just set to."""
+
+
 class Camera(ABC):
     """Abstract base class for microscope cameras.
 

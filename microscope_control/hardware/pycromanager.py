@@ -2290,7 +2290,17 @@ class PycromanagerHardware(MicroscopeHardware):
                     # handler so the caller can report it as a cancel.
                     raise
                 except Exception as e:
-                    logger.warning(f"Sweep window failed at step: {e}")
+                    first_line = (str(e).strip().splitlines() or [""])[0]
+                    if "Error in device" in first_line:
+                        # A Micro-Manager device failed: the operator must hear of it.
+                        logger.error(
+                            "Focus sweep stopped by a Micro-Manager device error: %s. The "
+                            "device may not work again until Micro-Manager or the hardware "
+                            "is restarted.",
+                            first_line,
+                        )
+                    else:
+                        logger.warning(f"Sweep window failed at step: {e}")
             finally:
                 if stage_lock is not None:
                     stage_lock.release()

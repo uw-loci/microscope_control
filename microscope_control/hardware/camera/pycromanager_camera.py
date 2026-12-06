@@ -8,15 +8,23 @@ Camera-specific subclasses (e.g. JAICamera) override methods as needed.
 from microscope_control.hardware.health import CAMERA, MICROMANAGER, health, is_bridge_timeout
 import time
 import logging
+import math
+from numbers import Real
 from collections import OrderedDict
 from typing import Optional, Tuple, Dict, Any
 
 import numpy as np
 from pycromanager import Core, Studio
 
-from microscope_control.hardware.camera.base import Camera
+from microscope_control.hardware.camera.base import Camera, CameraExposureError
 
 logger = logging.getLogger(__name__)
+
+#: A read-back exposure may differ from the request by this fraction (sensor line-time steps).
+EXPOSURE_REL_TOLERANCE = 0.05
+
+#: ... or by this many ms, whichever is larger (sub-millisecond exposures step coarsely).
+EXPOSURE_ABS_TOLERANCE_MS = 0.05
 
 
 class PycromanagerCamera(Camera):
@@ -206,8 +214,44 @@ class PycromanagerCamera(Camera):
         return pixels, tags
 
     def set_exposure(self, exposure_ms: float) -> None:
+        """Set the exposure and confirm the camera took it.
+
+        Raises:
+            CameraExposureError: the camera reports another exposure afterwards.
+        """
         self._core.set_exposure(exposure_ms)
         self._core.wait_for_device(self._name)
+        self._verify_exposure(exposure_ms)
+
+    def _verify_exposure(self, requested_ms: float) -> None:
+        """Raise ``CameraExposureError`` when the camera's exposure is not ``requested_ms``.
+
+        An exposure that cannot be read back is logged and accepted.
+        """
+        try:
+            actual = self._core.get_exposure()
+        except Exception as exc:  # noqa: BLE001 -- an unreadable exposure must not stop a run
+            logger.warning(
+                "Could not read back the exposure of %s after setting %.4g ms: %s",
+                self._name,
+                requested_ms,
+                exc,
+            )
+            return
+        if isinstance(actual, bool) or not isinstance(actual, Real) or not math.isfinite(actual):
+            logger.debug("Exposure read back from %s is not a number: %r", self._name, actual)
+            return
+        tolerance = max(EXPOSURE_REL_TOLERANCE * abs(requested_ms), EXPOSURE_ABS_TOLERANCE_MS)
+        if abs(actual - requested_ms) <= tolerance:
+            return
+        error = CameraExposureError(
+            f'Camera "{self._name}" is at {actual:.4g} ms after being set to {requested_ms:.4g} ms.'
+            " If that exposure is within the camera's range, the camera or its Micro-Manager"
+            " device has stopped applying settings: restart Micro-Manager or the camera, then"
+            " reconnect."
+        )
+        health.failed(CAMERA, error)
+        raise error
 
     def get_exposure(self) -> float:
         return self._core.get_exposure()
@@ -244,7 +288,12 @@ class PycromanagerCamera(Camera):
             logger.debug("Camera %s exposes no Binning allowed-values: %s", self._name, e)
             return [1]
         out: set = set()
-        for v in values:
+        try:
+            listed = list(values)
+        except TypeError:
+            # A Java vector from the bridge: not iterable, read by index.
+            listed = [values.get(i) for i in range(values.size())]
+        for v in listed:
             try:
                 # MM sometimes reports "1x1" / "2x2" formats; sometimes just
                 # the integer factor. Accept both, normalize to int.
