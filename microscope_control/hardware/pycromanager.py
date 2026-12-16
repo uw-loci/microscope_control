@@ -7,7 +7,7 @@ delegated to RotationStage subclasses in hardware/rotation.py.
 """
 
 import warnings
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, Tuple
 import logging
 import time
 from pycromanager import Core, Studio
@@ -101,6 +101,62 @@ def init_pycromanager(timeout_seconds: float = 30.0):
         )
         logger.error(error_msg)
         raise MicroManagerConnectionError(error_msg) from e
+
+
+# Distance an autofocus search window keeps from the configured stage Z limits (um).
+STAGE_Z_MARGIN_UM = 5.0
+
+
+def effective_z_band(z_bounds, z_min_cfg, z_max_cfg, margin=STAGE_Z_MARGIN_UM):
+    """Intersect a caller's Z band with the stage Z limits less ``margin``.
+
+    Args:
+        z_bounds: (low, high) band in um.
+        z_min_cfg, z_max_cfg: stage Z limits in um, or None when not configured.
+        margin: distance kept from each stage limit, in um.
+
+    Returns:
+        (low, high) in um, or None when the intersection is empty.
+    """
+    low, high = float(z_bounds[0]), float(z_bounds[1])
+    if z_min_cfg is not None:
+        low = max(low, float(z_min_cfg) + margin)
+    if z_max_cfg is not None:
+        high = min(high, float(z_max_cfg) - margin)
+    if high < low:
+        return None
+    return low, high
+
+
+def retry_targets(window_low, window_high, step, covered_low, covered_high):
+    """Z targets of an edge-retry window that lie outside the band already sampled.
+
+    The targets step outward from the covered band's edges, so the first new sample
+    sits one step from the band and no wider gap is left at the junction.
+
+    Args:
+        window_low, window_high: the retry window in um.
+        step: sample spacing of the retry window in um.
+        covered_low, covered_high: the Z band already sampled, in um.
+
+    Returns:
+        Ascending list of Z targets in um.
+    """
+    if step <= 0:
+        return []
+    tol = step / 2.0
+    targets = []
+    for edge, far, sign in ((covered_low, window_low, -1), (covered_high, window_high, 1)):
+        side = []
+        k = 1
+        while sign * (edge + sign * k * step - far) <= 1e-9:
+            side.append(edge + sign * k * step)
+            k += 1
+        last = side[-1] if side else edge
+        if sign * (far - last) > tol:
+            side.append(float(far))
+        targets.extend(side)
+    return sorted(float(z) for z in targets)
 
 
 def edge_retry_guide(primary_validation, fallback_validation):
@@ -1435,6 +1491,7 @@ class PycromanagerHardware(MicroscopeHardware):
         channel_reduction=None,
         should_abort: Optional[Callable[[], bool]] = None,
         min_relative_range: float = 0.0,
+        z_bounds: Optional[Tuple[float, float]] = None,
     ):
         """
         Perform autofocus using specified score metric.
@@ -1476,6 +1533,13 @@ class PycromanagerHardware(MicroscopeHardware):
             should_abort: Optional callable polled before each Z step. When it returns
                 True the stage goes back to the starting position and
                 ``AutofocusAborted`` is raised, as in ``autofocus_sweep_drift_check``.
+            z_bounds: Optional (low, high) Z band in um that every sampled Z must stay
+                inside, intersected with the stage Z limits less 5 um. The first
+                window is shifted inside it, then shrunk if wider, and so is every
+                edge retry. When the band is narrower than two sample spacings the
+                failure dict is returned without moving. None (default) keeps the
+                first window centered on the current Z and only the stage limits on
+                the retries.
 
         Returns:
             float: Best focus Z position (in micrometers) on success
@@ -1487,6 +1551,8 @@ class PycromanagerHardware(MicroscopeHardware):
                 - 'attempted_z': Z position that was attempted
                 - 'original_z': Original Z position before autofocus
                 - 'validation': Full validation dict
+                - 'at_bound': "low" or "high" when the score was still rising into
+                  that edge of ``z_bounds`` (focus may lie past it), else None
         """
         # Stop streaming -- snap_image() cannot run during sequence acquisition
         self.camera.stop_if_streaming()
@@ -1505,6 +1571,39 @@ class PycromanagerHardware(MicroscopeHardware):
         # Mutable per-attempt state -- start at the user-requested center/range.
         attempt_center = starting_pos.z
         attempt_range = float(search_range)
+
+        band = None
+        if z_bounds is not None:
+            band = effective_z_band(z_bounds, z_min_cfg, z_max_cfg)
+            spacing = attempt_range / max(n_steps - 1, 1)
+            if band is None or band[1] - band[0] < 2.0 * spacing:
+                message = (
+                    f"the Z band {float(z_bounds[0]):.2f}..{float(z_bounds[1]):.2f} um "
+                    f"(inside the stage limits) is narrower than two sample spacings "
+                    f"({2.0 * spacing:.2f} um); autofocus not run"
+                )
+                logger.warning("Autofocus: %s; staying at Z=%.2f", message, starting_pos.z)
+                return {
+                    "success": False,
+                    "message": message,
+                    "quality_score": 0.0,
+                    "peak_prominence": 0.0,
+                    "attempted_z": starting_pos.z,
+                    "original_z": starting_pos.z,
+                    "validation": {"is_valid": False, "message": message, "warnings": []},
+                    "at_bound": None,
+                }
+            attempt_range = min(attempt_range, band[1] - band[0])
+            half_range = attempt_range / 2.0
+            attempt_center = min(max(starting_pos.z, band[0] + half_range), band[1] - half_range)
+            logger.info(
+                "Autofocus: Z band [%.2f, %.2f] um; first window [%.2f, %.2f] um (start Z=%.2f)",
+                band[0],
+                band[1],
+                attempt_center - half_range,
+                attempt_center + half_range,
+                starting_pos.z,
+            )
 
         # Samples retained across edge retries (2026-07-13): an edge retry
         # keeps every (z, score) already measured and images ONLY Z targets
@@ -1548,14 +1647,13 @@ class PycromanagerHardware(MicroscopeHardware):
                 if retained:
                     covered_low = retained[0][0]
                     covered_high = retained[-1][0]
-                    # Half a step of tolerance: a target that close to an
-                    # existing sample adds no information.
-                    tol = (attempt_range / max(n_steps - 1, 1)) / 2.0
-                    new_targets = [
-                        float(z)
-                        for z in z_targets
-                        if z < covered_low - tol or z > covered_high + tol
-                    ]
+                    new_targets = retry_targets(
+                        float(z_targets[0]),
+                        float(z_targets[-1]),
+                        attempt_range / max(n_steps - 1, 1),
+                        covered_low,
+                        covered_high,
+                    )
                     logger.info(
                         "  Edge retry reuses %d retained samples covering "
                         "[%.2f, %.2f] um; imaging %d new Z positions",
@@ -1647,21 +1745,21 @@ class PycromanagerHardware(MicroscopeHardware):
                         cur_center=attempt_center,
                         cur_range=attempt_range,
                         widen_factor=float(edge_widen_factor),
-                        z_min=z_min_cfg,
-                        z_max=z_max_cfg,
+                        z_min=band[0] if band is not None else z_min_cfg,
+                        z_max=band[1] if band is not None else z_max_cfg,
+                        margin=0.0 if band is not None else STAGE_Z_MARGIN_UM,
                         covered_low=float(z_steps[0]),
                         covered_high=float(z_steps[-1]),
                     )
                     if retry_center is not None:
-                        # Samples the retry would image: its targets outside the band
-                        # already covered (the same rule the loop applies).
-                        retry_targets = (
-                            np.linspace(0, retry_range, n_steps) - retry_range / 2.0
-                        ) + retry_center
-                        n_new = int(
-                            np.sum(
-                                (retry_targets < float(z_steps[0]))
-                                | (retry_targets > float(z_steps[-1]))
+                        # Samples the retry would image (the same rule the loop applies).
+                        n_new = len(
+                            retry_targets(
+                                retry_center - retry_range / 2.0,
+                                retry_center + retry_range / 2.0,
+                                retry_range / max(n_steps - 1, 1),
+                                float(z_steps[0]),
+                                float(z_steps[-1]),
                             )
                         )
                         per_sample_s = af_elapsed_s / max(len(z_steps), 1)
@@ -1709,6 +1807,23 @@ class PycromanagerHardware(MicroscopeHardware):
                 # takes over, and target the original hint Z so we do not move
                 # the stage to the unverified boundary if nothing else
                 # brackets. See claude-reports/2026-06-02_autofocus-focus-runaway.md.
+                at_bound = None
+                if band is not None and retry_validation is not None:
+                    edge_tol = attempt_range / max(n_steps - 1, 1) / 2.0 + 1e-6
+                    direction = retry_validation.get("should_extend_direction")
+                    if direction == "low" and float(z_steps[0]) <= band[0] + edge_tol:
+                        at_bound = "low"
+                    elif direction == "high" and float(z_steps[-1]) >= band[1] - edge_tol:
+                        at_bound = "high"
+                    if at_bound is not None:
+                        logger.warning(
+                            "  Focus score still rising into the %s edge of the Z band "
+                            "[%.2f, %.2f] um; focus may lie outside it",
+                            at_bound,
+                            band[0],
+                            band[1],
+                        )
+
                 if validation.get("should_extend_direction") is not None:
                     logger.warning(
                         "  Edge-retry search stopped with peak still at the %s "
@@ -1790,6 +1905,7 @@ class PycromanagerHardware(MicroscopeHardware):
                             "attempted_z": new_z,
                             "original_z": starting_pos.z,
                             "validation": validation,
+                            "at_bound": at_bound,
                         }
                     elif not validation["is_valid"]:
                         # Test mode: log and proceed for diagnostic purposes
@@ -1823,6 +1939,7 @@ class PycromanagerHardware(MicroscopeHardware):
                             "attempted_z": new_z,
                             "original_z": starting_pos.z,
                             "validation": validation,
+                            "at_bound": None,
                         }
 
                 if pop_a_plot:
@@ -1858,7 +1975,7 @@ class PycromanagerHardware(MicroscopeHardware):
         widen_factor,
         z_min,
         z_max,
-        margin=5.0,
+        margin=STAGE_Z_MARGIN_UM,
         covered_low=None,
         covered_high=None,
     ):
@@ -1875,10 +1992,13 @@ class PycromanagerHardware(MicroscopeHardware):
         retry window, so ~half of every retry re-scanned Z the previous
         sweep had already imaged.)
 
+        ``z_min`` / ``z_max`` are the Z limits the window must stay inside, less
+        ``margin`` (the stage limits, or a caller's Z band with ``margin=0``).
+
         Returns ``(None, None)`` when no retry should be attempted: either the
-        failure isn't a directional edge, stage Z limits aren't configured, or
-        the clamped new sweep wouldn't cover any ground outside the band the
-        previous sweeps already covered.
+        failure isn't a directional edge, Z limits aren't configured, the
+        clamped new sweep wouldn't cover any ground outside the band the
+        previous sweeps already covered, or it would not touch that band.
         """
         has_asc = bool(validation.get("has_ascending", False))
         has_desc = bool(validation.get("has_descending", False))
@@ -1947,6 +2067,16 @@ class PycromanagerHardware(MicroscopeHardware):
                 "(would clamp window to [%.2f, %.2f] um vs prior [%.2f, %.2f]); "
                 "skipping",
                 direction_label,
+                new_low,
+                new_high,
+                old_low,
+                old_high,
+            )
+            return None, None
+        if new_high < old_low - 1e-6 or new_low > old_high + 1e-6:
+            logger.warning(
+                "  Edge retry: window [%.2f, %.2f] um would leave a gap to the sampled "
+                "band [%.2f, %.2f] um; skipping",
                 new_low,
                 new_high,
                 old_low,
@@ -2102,6 +2232,7 @@ class PycromanagerHardware(MicroscopeHardware):
         max_total_drift_um: Optional[float] = None,
         should_abort: Optional[Callable[[], bool]] = None,
         outcome_out: Optional[dict] = None,
+        z_bounds: Optional[Tuple[float, float]] = None,
     ) -> float:
         """Drift check using stepped Z sweep with blocking moves and snaps.
 
@@ -2159,6 +2290,11 @@ class PycromanagerHardware(MicroscopeHardware):
                 start Z is otherwise indistinguishable from a sweep that found
                 focus exactly there, so a caller that treats the result as a
                 measured focus must check this. Absent when focus was found.
+            z_bounds: Optional (low, high) Z band in um, intersected with the stage Z
+                limits less 5 um. The first window is shifted inside it, then
+                shrunk if wider, and every retry window is clipped to it. A band
+                narrower than two sample spacings holds at the starting Z without
+                sweeping. None (default) keeps only the stage limits.
 
         Returns:
             The best-focus Z position (or current Z if sweep failed).
@@ -2306,10 +2442,29 @@ class PycromanagerHardware(MicroscopeHardware):
                     stage_lock.release()
             return result
 
+        lo_lim = z_min + STAGE_Z_MARGIN_UM
+        hi_lim = z_max - STAGE_Z_MARGIN_UM
+        current_center = initial_z
+        if z_bounds is not None:
+            lo_lim = max(lo_lim, float(z_bounds[0]))
+            hi_lim = min(hi_lim, float(z_bounds[1]))
+            spacing = range_um / max(n_steps, 1)
+            if hi_lim - lo_lim < 2.0 * spacing:
+                logger.warning(
+                    "Sweep drift check: Z band [%.2f, %.2f] um inside the stage limits is "
+                    "narrower than two sample spacings (%.2f um); keeping current Z",
+                    lo_lim,
+                    hi_lim,
+                    2.0 * spacing,
+                )
+                return _hold_at_start("the Z band is narrower than two focus sample spacings")
+            width = min(float(range_um), hi_lim - lo_lim)
+            current_center = min(max(initial_z, lo_lim + width / 2.0), hi_lim - width / 2.0)
+
         def _make_z_positions(center):
             """Build clamped Z position list for a sweep centered at center."""
-            s = max(center - half, z_min + 5)
-            e = min(center + half, z_max - 5)
+            s = max(center - half, lo_lim)
+            e = min(center + half, hi_lim)
             rng = e - s
             if rng < 1.0:
                 return []
@@ -2317,7 +2472,6 @@ class PycromanagerHardware(MicroscopeHardware):
             return [s + i * stp for i in range(n_steps + 1)]
 
         # --- First attempt ---
-        current_center = initial_z
         z_positions = _make_z_positions(current_center)
         if not z_positions:
             logger.warning("Sweep drift check: range too small, keeping current Z")

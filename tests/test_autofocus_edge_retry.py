@@ -134,9 +134,9 @@ def test_autofocus_edge_retry_images_only_new_ground():
     )
 
     assert isinstance(result, float)
-    # Attempt 1: 7 snaps over [-15, 15]. Retry window [9, 69] yields 7
-    # targets of which [9, 19] fall inside covered-band tolerance -> only
-    # 5 new snaps. (Pre-change behavior: 14 snaps, half re-imaged.)
+    # Attempt 1: 7 snaps over [-15, 15]. Retry window [9, 69], step 10:
+    # new targets step up from the covered edge (25, 35, ..., 65) -> 5 new
+    # snaps, none inside the covered band.
     assert len(snapped) == 12
     first, second = snapped[:7], snapped[7:]
     assert max(first) <= 15.0 + 1e-6
