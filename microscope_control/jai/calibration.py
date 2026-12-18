@@ -1311,107 +1311,108 @@ class JAIWhiteBalanceCalibrator:
             logger.debug(f"Using fixed unified gain: {config.base_gain}")
             return config.base_gain
 
-        # Save current camera state to restore later
+        # The exposures the calibration starts from; None when they could not be read.
         try:
             saved_exposures = self.jai_props.get_channel_exposures()
-        except Exception:
-            saved_exposures = {"red": 50.0, "green": 50.0, "blue": 50.0}
-
-        # Test at minimum gain to assess light level
-        test_gain = 1.0
-        test_exposure = 50.0  # ms
-
-        try:
-            self.jai_props.set_unified_gain(test_gain)
-            self.jai_props.set_channel_exposures(
-                red=test_exposure, green=test_exposure, blue=test_exposure, auto_enable=True
-            )
-            time.sleep(0.2)  # Allow settings to take effect
-
-            means, _ = self._capture_and_analyze()
         except Exception as e:
+            saved_exposures = None
             logger.warning(
-                f"Failed to test at minimum gain: {e}. Using base_gain={config.base_gain}"
+                f"The camera's channel exposures could not be read before the gain test: {e}"
             )
-            # Restore saved exposures before returning
-            try:
-                self.jai_props.set_channel_exposures(**saved_exposures)
-            except Exception:
-                pass
-            return min(config.base_gain, 5.0)
 
-        min_mean = min(means.values())
-        if min_mean <= 0:
-            logger.warning("Zero signal at minimum gain - using default base_gain")
-            # Restore saved exposures before returning
-            try:
-                self.jai_props.set_channel_exposures(**saved_exposures)
-            except Exception:
-                pass
-            return min(config.base_gain, 5.0)
-
-        # Calculate how much signal boost we need
-        required_factor = target / min_mean
-        logger.debug(
-            f"Light assessment at gain={test_gain}, exp={test_exposure}ms: "
-            f"min_mean={min_mean:.1f}, target={target:.0f}, required_factor={required_factor:.1f}"
-        )
-
-        # Select gain based on required signal boost
-        # These thresholds are derived from noise characterization data
-        if config.unified_gain_mode == "minimize_noise":
-            # Prioritize lowest gain - accept longer exposures
-            if required_factor <= 2.0:
-                selected_gain = 1.0
-            elif required_factor <= 4.0:
-                selected_gain = 2.0
-            elif required_factor <= 8.0:
-                selected_gain = 3.0
-            else:
-                # Very dark - use higher gain but still conservative
-                selected_gain = min(required_factor / 3, 6.0)
-
-        elif config.unified_gain_mode == "minimize_exposure":
-            # Prioritize shorter exposures - accept more noise
-            if required_factor <= 1.2:
-                selected_gain = 1.0
-            elif required_factor <= 2.0:
-                selected_gain = 2.0
-            elif required_factor <= 3.0:
-                selected_gain = 3.0
-            elif required_factor <= 5.0:
-                selected_gain = 4.0
-            else:
-                selected_gain = min(required_factor / 1.5, 8.0)
-
-        else:  # 'auto' - balanced approach
-            # Empirical gain selection based on noise test data
-            if required_factor <= 1.5:
-                selected_gain = 1.0  # Bright - minimal gain, best quality
-            elif required_factor <= 3.0:
-                selected_gain = 2.0  # Moderate - optimal balance
-            elif required_factor <= 5.0:
-                selected_gain = 3.0  # Dim - acceptable tradeoff
-            else:
-                # Very dark - use higher gain but cap at reasonable level
-                selected_gain = min(required_factor / 2, 8.0)
-
-        # Clamp to hardware limits
-        ug_min, ug_max = JAICameraProperties.GAIN_UNIFIED_RANGE
-        selected_gain = max(ug_min, min(ug_max, selected_gain))
-
-        logger.info(
-            f"Noise-aware gain selection ({config.unified_gain_mode}): "
-            f"required_factor={required_factor:.1f} -> unified_gain={selected_gain:.1f}"
-        )
-
-        # Restore saved exposures so calibration starts from user-provided values
         try:
-            self.jai_props.set_channel_exposures(**saved_exposures)
-        except Exception:
-            pass
+            # Test at minimum gain to assess light level
+            test_gain = 1.0
+            test_exposure = 50.0  # ms
 
-        return selected_gain
+            try:
+                self.jai_props.set_unified_gain(test_gain)
+                self.jai_props.set_channel_exposures(
+                    red=test_exposure, green=test_exposure, blue=test_exposure, auto_enable=True
+                )
+                time.sleep(0.2)  # Allow settings to take effect
+
+                means, _ = self._capture_and_analyze()
+            except Exception as e:
+                logger.warning(
+                    f"Failed to test at minimum gain: {e}. Using base_gain={config.base_gain}"
+                )
+                return min(config.base_gain, 5.0)
+
+            min_mean = min(means.values())
+            if min_mean <= 0:
+                logger.warning("Zero signal at minimum gain - using default base_gain")
+                return min(config.base_gain, 5.0)
+
+            # Calculate how much signal boost we need
+            required_factor = target / min_mean
+            logger.debug(
+                f"Light assessment at gain={test_gain}, exp={test_exposure}ms: "
+                f"min_mean={min_mean:.1f}, target={target:.0f}, required_factor={required_factor:.1f}"
+            )
+
+            # Select gain based on required signal boost
+            # These thresholds are derived from noise characterization data
+            if config.unified_gain_mode == "minimize_noise":
+                # Prioritize lowest gain - accept longer exposures
+                if required_factor <= 2.0:
+                    selected_gain = 1.0
+                elif required_factor <= 4.0:
+                    selected_gain = 2.0
+                elif required_factor <= 8.0:
+                    selected_gain = 3.0
+                else:
+                    # Very dark - use higher gain but still conservative
+                    selected_gain = min(required_factor / 3, 6.0)
+
+            elif config.unified_gain_mode == "minimize_exposure":
+                # Prioritize shorter exposures - accept more noise
+                if required_factor <= 1.2:
+                    selected_gain = 1.0
+                elif required_factor <= 2.0:
+                    selected_gain = 2.0
+                elif required_factor <= 3.0:
+                    selected_gain = 3.0
+                elif required_factor <= 5.0:
+                    selected_gain = 4.0
+                else:
+                    selected_gain = min(required_factor / 1.5, 8.0)
+
+            else:  # 'auto' - balanced approach
+                # Empirical gain selection based on noise test data
+                if required_factor <= 1.5:
+                    selected_gain = 1.0  # Bright - minimal gain, best quality
+                elif required_factor <= 3.0:
+                    selected_gain = 2.0  # Moderate - optimal balance
+                elif required_factor <= 5.0:
+                    selected_gain = 3.0  # Dim - acceptable tradeoff
+                else:
+                    # Very dark - use higher gain but cap at reasonable level
+                    selected_gain = min(required_factor / 2, 8.0)
+
+            # Clamp to hardware limits
+            ug_min, ug_max = JAICameraProperties.GAIN_UNIFIED_RANGE
+            selected_gain = max(ug_min, min(ug_max, selected_gain))
+
+            logger.info(
+                f"Noise-aware gain selection ({config.unified_gain_mode}): "
+                f"required_factor={required_factor:.1f} -> unified_gain={selected_gain:.1f}"
+            )
+
+            return selected_gain
+        finally:
+            if saved_exposures is None:
+                logger.warning(
+                    "Channel exposures not restored after the gain test: they could not be "
+                    "read before it, so the camera keeps the test exposure"
+                )
+            else:
+                try:
+                    self.jai_props.set_channel_exposures(**saved_exposures)
+                except Exception as e:
+                    logger.error(
+                        f"Could not restore the channel exposures after the gain test: {e}"
+                    )
 
     def _verify_noise_constraints(
         self,
