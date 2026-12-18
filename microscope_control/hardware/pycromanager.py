@@ -21,6 +21,7 @@ from microscope_control.hardware.base import (
     reports_autofocus,
 )
 from microscope_control.config.profiles import sibling_for_detector
+from microscope_control.hardware.mm_info import record_connection
 from microscope_control.autofocus.core import AutofocusUtils
 from microscope_imageprocessing.focus import (
     resolve_metric,
@@ -83,6 +84,11 @@ def init_pycromanager(timeout_seconds: float = 30.0):
             logger.info("Successfully connected to Micro-Manager")
         except Exception as e:
             logger.warning(f"Connected but version check failed: {e}")
+
+        try:
+            record_connection(core, studio)
+        except Exception as e:
+            logger.warning(f"Could not record the Micro-Manager version and folder: {e}")
 
         return core, studio
 
