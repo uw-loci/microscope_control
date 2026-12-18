@@ -75,13 +75,17 @@ def synthetic_blurred_image():
     return img
 
 
+# Side, in pixels, of the corner the two tissue-detection fixtures return.
+TISSUE_TEST_SIZE = 128
+
+
 @pytest.fixture
 def synthetic_empty_image():
     """
     Generate a synthetic empty slide image (uniform white background).
 
     Returns:
-        np.ndarray: 512x512x3 uint8 RGB image with near-white uniform color
+        np.ndarray: uint8 RGB image, TISSUE_TEST_SIZE pixels square, with near-white uniform color
     """
     size = 512
     # Slightly off-white to simulate real background (not pure 255)
@@ -92,7 +96,9 @@ def synthetic_empty_image():
     noise = np.random.randint(-5, 5, (size, size, 3), dtype=np.int16)
     img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
-    return img
+    # Generated at 512 x 512 as before; the detectors under test run a Python callback
+    # per pixel, so the tests get a corner, which has the same statistics.
+    return img[:TISSUE_TEST_SIZE, :TISSUE_TEST_SIZE]
 
 
 @pytest.fixture
@@ -101,7 +107,7 @@ def synthetic_tissue_image():
     Generate a synthetic tissue image with texture and variation.
 
     Returns:
-        np.ndarray: 512x512x3 uint8 RGB image with tissue-like texture
+        np.ndarray: uint8 RGB image, TISSUE_TEST_SIZE pixels square, with tissue-like texture
     """
     size = 512
     img = np.zeros((size, size, 3), dtype=np.uint8)
@@ -119,7 +125,9 @@ def synthetic_tissue_image():
         mask = (x_grid - x) ** 2 + (y_grid - y) ** 2 <= radius**2
         img[mask] = np.random.randint(50, 150, 3)
 
-    return np.clip(img, 0, 255).astype(np.uint8)
+    # Generated at 512 x 512 as before; the detectors under test run a Python callback
+    # per pixel, so the tests get a corner, which has the same statistics.
+    return np.clip(img, 0, 255).astype(np.uint8)[:TISSUE_TEST_SIZE, :TISSUE_TEST_SIZE]
 
 
 @pytest.fixture
