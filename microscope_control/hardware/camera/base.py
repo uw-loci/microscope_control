@@ -141,7 +141,7 @@ class Camera(ABC):
         is true. Subclasses that actually query the hardware override this
         and return None when the read fails.
         """
-        return 1
+        return 1  # measured-fact-ok: a camera with no binning support
 
     def set_binning(self, value: int) -> None:
         """Set the binning factor. No-op when only ``[1]`` is supported.
