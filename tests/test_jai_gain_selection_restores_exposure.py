@@ -90,3 +90,28 @@ def test_exposures_are_restored_when_the_result_cannot_be_used():
     with pytest.raises(ValueError):
         _select(props, {})
     assert props.exposure_writes[-1] == USER
+
+
+def test_calibration_refuses_to_start_from_made_up_exposures():
+    # The white balance search starts from the camera's exposures. It used to start from
+    # 50 ms, written to the camera, when they could not be read.
+    props = FakeProps(readable=False)
+    calibrator = JAIWhiteBalanceCalibrator.__new__(JAIWhiteBalanceCalibrator)
+    calibrator.jai_props = props
+    with pytest.raises(RuntimeError, match="could not be read"):
+        calibrator._starting_exposures()
+    assert props.exposure_writes == []
+
+
+def test_calibration_starts_from_the_exposures_it_read():
+    calibrator = JAIWhiteBalanceCalibrator.__new__(JAIWhiteBalanceCalibrator)
+    calibrator.jai_props = FakeProps()
+    assert calibrator._starting_exposures() == USER
+
+
+def test_calibrate_uses_the_checked_starting_exposures():
+    import inspect
+
+    source = inspect.getsource(JAIWhiteBalanceCalibrator.calibrate)
+    assert "self._starting_exposures()" in source
+    assert '"red": 50.0' not in source

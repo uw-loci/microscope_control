@@ -527,12 +527,7 @@ class JAIWhiteBalanceCalibrator:
                 f"G={means['green']:.1f}, B={means['blue']:.1f}"
             )
 
-            # Get current exposures or use defaults
-            try:
-                exposures = self.jai_props.get_channel_exposures()
-            except Exception:
-                exposures = {"red": 50.0, "green": 50.0, "blue": 50.0}
-                self.jai_props.set_channel_exposures(**exposures)
+            exposures = self._starting_exposures()
 
             # ==================== PHASE 0: De-saturation ====================
             # Saturated channels (mean >= threshold) give no useful brightness
@@ -1248,6 +1243,24 @@ class JAIWhiteBalanceCalibrator:
             saturated_count = int(np.sum(channel_data >= 255))
             saturation_pct[ch] = 100.0 * saturated_count / total_pixels
         return means, saturation_pct
+
+    def _starting_exposures(self) -> Dict[str, float]:
+        """The camera's per-channel exposures, which the calibration search starts from.
+
+        Returns:
+            Dict with 'red', 'green', 'blue' exposures in ms.
+
+        Raises:
+            RuntimeError: the exposures could not be read. Nothing is written to the camera.
+        """
+        try:
+            return self.jai_props.get_channel_exposures()
+        except Exception as e:
+            raise RuntimeError(
+                "White balance calibration stopped: the camera's channel exposures could not "
+                f"be read ({e}). Check the camera connection and its exposure mode, then run "
+                "the calibration again."
+            ) from e
 
     def _capture_and_analyze(self) -> Tuple[Dict[str, float], Dict[str, float]]:
         """
