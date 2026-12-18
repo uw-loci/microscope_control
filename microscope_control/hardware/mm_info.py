@@ -15,6 +15,22 @@ logger = logging.getLogger(__name__)
 _current: dict[str, str] = {}
 
 
+def _install_root(exe: Path) -> str:
+    """Micro-Manager folder for a running executable.
+
+    Micro-Manager runs either as ImageJ.exe in its folder or as the bundled
+    jre/bin/java.exe, so this climbs up to two levels to the folder holding
+    MMCoreJ_wrap.dll.
+
+    Returns:
+        That folder, or the executable's own folder when none holds the library.
+    """
+    for folder in (exe.parent, exe.parent.parent, exe.parent.parent.parent):
+        if (folder / "MMCoreJ_wrap.dll").is_file():
+            return str(folder)
+    return str(exe.parent)
+
+
 def micromanager_install_dirs() -> list[str]:
     """Folders of the running Micro-Manager programs (Windows only).
 
@@ -33,7 +49,7 @@ def micromanager_install_dirs() -> list[str]:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
         if exe.find("Micro-Manager") > 0:
-            folder = str(Path(exe).parent)
+            folder = _install_root(Path(exe))
             if folder not in dirs:
                 dirs.append(folder)
     return dirs

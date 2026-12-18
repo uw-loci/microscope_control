@@ -83,3 +83,21 @@ def test_record_connection_is_kept_for_the_version_block():
     kept = mm_info.record_connection(_Core(), _Studio())
     assert mm_info.current() == kept
     assert mm_info.current()["MMCore"] == "MMCore version 11.1.1"
+
+
+def test_install_root_climbs_from_the_bundled_java(tmp_path):
+    """Micro-Manager runs as <root>/jre/bin/java.exe; the adapters sit in <root>."""
+    from microscope_control.hardware.mm_info import _install_root
+
+    root = tmp_path / "Micro-Manager-2.0_20261026"
+    (root / "jre" / "bin").mkdir(parents=True)
+    (root / "MMCoreJ_wrap.dll").write_text("x")
+    assert _install_root(root / "jre" / "bin" / "java.exe") == str(root)
+    assert _install_root(root / "ImageJ.exe") == str(root)
+
+
+def test_install_root_keeps_the_exe_folder_when_no_core_library(tmp_path):
+    from microscope_control.hardware.mm_info import _install_root
+
+    (tmp_path / "bin").mkdir()
+    assert _install_root(tmp_path / "bin" / "java.exe") == str(tmp_path / "bin")
