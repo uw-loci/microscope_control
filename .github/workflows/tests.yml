@@ -30,6 +30,10 @@ jobs:
           pip install "microscope-imageprocessing @ git+https://github.com/uw-loci/microscope_imageprocessing@main"
           pip install -e ".[dev]"
 
+      - name: Check formatting
+        run: |
+          black --check .
+
       - name: Run tests
         run: |
           pytest
