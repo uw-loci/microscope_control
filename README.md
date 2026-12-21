@@ -155,6 +155,7 @@ Automated pytest-compatible unit tests are located in the `tests/` directory:
 - **`tests/test_per_detector.py`** - Tests for `apply_detector_overlay`, which merges the active camera's `per_detector` values into a config (one config per microscope; `ConfigManager.active_detector` applies it on every load)
 - **`tests/test_hardware_health.py`** - Tests for the hardware health tracker behind `HWSTAT` (failing from the first failure to the next success, bridge-timeout detection, the stage part from the stage cache)
 - **`tests/test_profile_resolution.py`** - Tests for `resolve_profile_key` (the acquisition profile for a modality, objective and camera; QPSC's `resolveProfileKey` applies the same rule) and for `apply_mode_setup` continuing when a profile's camera is not loaded in Micro-Manager
+- **`tests/test_objective_change.py`** - Tests for the motorized objective change (`hardware/objective_change.py`) against a fake Micro-Manager core: refusals that move nothing, retract before the turret turns, return Z by the focus offsets, immersion pauses, and failure states. Reads `config_OWS3.yml` from a sibling `microscope_configurations` checkout, or from the folder named by `QPSC_CONFIGS_DIR`, and is skipped when neither exists
 
 These tests:
 - Run without hardware (use synthetic test data)
