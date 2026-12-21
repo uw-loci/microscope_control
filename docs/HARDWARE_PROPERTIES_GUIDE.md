@@ -283,6 +283,34 @@ reconstruction:
 - **Acquisition profiles:** the profile for a modality and objective is chosen for the active camera. Each profile's `detector` field names its camera, and a profile with no `detector` field fits every camera. If a profile picked by name belongs to the other camera, the same modality and objective on the active camera is used instead.
 - **Camera not loaded:** if a profile's camera cannot be selected in Micro-Manager (for example, the other port of a two-camera stand runs its own Micro-Manager config), the mode setup logs a warning and continues with the active camera.
 
+### Motorized Objective Change (`hardware/objective_change.py`)
+
+`PycromanagerHardware.swap_objective(target_objective)` retracts the objective away from the sample, turns the turret, and returns Z to focus. It replaces the old `objective_swap_sequences` config, which is no longer read. The change needs these keys in the scope YAML:
+
+```yaml
+obj_slider: [Nosepiece, Label]          # turret device and property
+stage:
+  z_stage: ZDrive
+  focus:
+    retract_sign: negative              # Z direction that moves the objective away from the sample
+    objective_change_z_um: <measured>   # Z to retract to before the turret turns
+  limits:
+    z_um: {low: 0, high: 2800}          # every Z the change commands lies inside
+hardware:
+  objectives:
+    - id: 0.75NA_AIR_20x
+      turret_label: "<label>"           # turret position holding this objective
+      immersion: air                    # air, water or oil
+      focus_offset_um: <measured>       # optional parfocal offset
+```
+
+- **Missing or invalid keys refuse the change before anything moves.** The message names each key that is absent or invalid, for example `stage.focus.objective_change_z_um is not set`. Measure `objective_change_z_um` and the focus offsets on the rig and record them in the scope YAML; the change does not guess them.
+- **Sequence:** the turret position is read and the target label is checked against the allowed values. Z is retracted (unless it is already at or beyond the retract Z), the turret turns, and the new label is read back. Z then returns to (Z before the change) + (target offset - previous offset), but only when both objectives have a `focus_offset_um` and that Z lies inside `stage.limits.z_um`. Otherwise Z stays retracted and the result says to refocus.
+- **Already in place:** when the turret already shows the target, nothing moves and the result status is `already_in_place`.
+- **Immersion changes:** a change between immersions (or from a turret position that holds no configured objective) is refused unless a person has added or cleaned the medium. Pass `pause_for_medium=True` to stop after the retract with status `medium_needed`, then call again with `medium_confirmed=True` to turn the turret; the Z from before the first call is kept for the return move.
+- **Failures:** if the turret or Z move fails after something has moved, the error (`ObjectiveChangeFailed`) states whether Z is retracted and where the turret reads. A failed return move goes back to the retract Z.
+- On success the scope's `objective_in_use` (top level and under `microscope`) is set to the new objective.
+
 ### Hardware Health (`hardware/health.py`)
 
 `hardware/health.py` records which part of the microscope is not answering, for the command server's `HWSTAT` reply. It probes nothing: it learns only from calls that happen anyway. `PycromanagerCamera` records each snap as a success or failure of `camera`, and a failure that looks like a Micro-Manager bridge timeout (`is_bridge_timeout`: timeout or ZMQ errors) also counts against `micromanager`; the stage position cache does the same for bridge timeouts on its reads. A part is failing from its first failure after a success until its next success, with the time of that first failure (`since`), the count and the last message. `health.snapshot(stage_cache)` returns all three parts as plain dicts; the stage part comes from the stage cache's own `down_status()` (failing after 3 failed reads in a row) and carries `known: false` when there is no stage cache. The module-level `health` object is the one tracker the server and the hardware classes share.
