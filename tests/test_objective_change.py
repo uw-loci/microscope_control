@@ -1,0 +1,408 @@
+"""Motorized objective change, driven against a fake Micro-Manager core.
+
+The real config_OWS3.yml is loaded from the microscope_configurations repository (a sibling
+checkout, or the folder named by QPSC_CONFIGS_DIR). Its objective-change values are not
+measured yet, so the swap must refuse; the tests that drive a swap overlay TEST-ONLY values
+(``TEST_ONLY_RIG_VALUES`` below) on an in-memory copy. Those numbers are made up for the test
+and are not the rig's.
+"""
+
+import copy
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+
+from microscope_control.hardware.objective_change import (
+    ObjectiveChangeFailed,
+    ObjectiveChangeRefused,
+    change_objective,
+    plan_objective_change,
+)
+from microscope_control.hardware.pycromanager import PycromanagerHardware
+
+
+def _configs_dir() -> Path:
+    env = os.environ.get("QPSC_CONFIGS_DIR")
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parents[2] / "microscope_configurations"
+
+
+OWS3_PATH = _configs_dir() / "config_OWS3.yml"
+
+pytestmark = pytest.mark.skipif(
+    not OWS3_PATH.exists(),
+    reason=f"microscope_configurations not found at {OWS3_PATH}; set QPSC_CONFIGS_DIR",
+)
+
+# TEST-ONLY values, invented for these tests. They are NOT the OWS3 rig's values.
+TEST_ONLY_RIG_VALUES = {
+    "objective_change_z_um": 100.0,
+    "objectives": {
+        "0.5NA_AIR_10x": {"turret_label": "2-", "immersion": "air", "focus_offset_um": 0.0},
+        "0.75NA_AIR_20x": {"turret_label": "3-", "immersion": "air", "focus_offset_um": 12.0},
+        "1.15NA_WATER_LWD_40x": {"turret_label": "4-", "immersion": "water"},
+        "1.3NA_OIL_40x": {"turret_label": "5-", "immersion": "oil", "focus_offset_um": 30.0},
+        "1.4NA_OIL_60x": {"turret_label": "6-", "immersion": "oil", "focus_offset_um": 35.0},
+        # 1.2NA_WATER_60x has no label on purpose: it is not mounted in this test turret.
+        "1.2NA_WATER_60x": {"immersion": "water"},
+    },
+}
+
+NOSEPIECE_LABELS = ["2-", "3-", "4-", "5-", "6-", "Open Hole"]
+
+
+def load_ows3() -> dict:
+    with open(OWS3_PATH, encoding="utf-8") as fh:
+        return yaml.safe_load(fh)
+
+
+def ows3_with_test_values() -> dict:
+    settings = copy.deepcopy(load_ows3())
+    settings["obj_slider"] = ["Nosepiece", "Label"]
+    settings["stage"]["focus"]["objective_change_z_um"] = TEST_ONLY_RIG_VALUES[
+        "objective_change_z_um"
+    ]
+    for obj in settings["hardware"]["objectives"]:
+        obj.update(TEST_ONLY_RIG_VALUES["objectives"].get(obj["id"], {}))
+    return settings
+
+
+class FakeCore:
+    """Records every call; the nosepiece and the focus drive hold their state."""
+
+    def __init__(self, label="2-", z=1500.0, focus_device="ZDrive", fail_on=None):
+        self.calls = []
+        self.label = label
+        self.z = z
+        self.focus_device = focus_device
+        self.fail_on = fail_on or {}
+        self.ignore_label_set = False
+
+    def _maybe_fail(self, name, *args):
+        check = self.fail_on.get(name)
+        if check is not None and check(*args):
+            raise RuntimeError(f"fake {name} failure")
+
+    def get_property(self, device, prop):
+        self.calls.append(("get_property", device, prop))
+        return self.label
+
+    def set_property(self, device, prop, value):
+        self.calls.append(("set_property", device, prop, value))
+        self._maybe_fail("set_property", device, prop, value)
+        if not self.ignore_label_set:
+            self.label = value
+
+    def get_allowed_property_values(self, device, prop):
+        self.calls.append(("get_allowed_property_values", device, prop))
+        return list(NOSEPIECE_LABELS)
+
+    def get_focus_device(self):
+        self.calls.append(("get_focus_device",))
+        return self.focus_device
+
+    def set_focus_device(self, device):
+        self.calls.append(("set_focus_device", device))
+        self.focus_device = device
+
+    def get_position(self):
+        self.calls.append(("get_position",))
+        return self.z
+
+    def set_position(self, z):
+        self.calls.append(("set_position", z))
+        self._maybe_fail("set_position", z)
+        self.z = z
+
+    def wait_for_device(self, device):
+        self.calls.append(("wait_for_device", device))
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+    def z_moves(self):
+        return [c[1] for c in self.calls if c[0] == "set_position"]
+
+    def label_sets(self):
+        return [c[3] for c in self.calls if c[0] == "set_property"]
+
+
+def moving_calls(core):
+    return [c for c in core.calls if c[0] in ("set_position", "set_property")]
+
+
+# ------------------------------------------------------------ the real config
+
+
+def test_the_real_ows3_config_refuses_naming_each_missing_key_or_plans_the_change():
+    """Until the rig values are in config_OWS3.yml, the refusal names every key still absent."""
+    settings = load_ows3()
+    focus = (settings.get("stage") or {}).get("focus") or {}
+    for obj in settings["hardware"]["objectives"]:
+        expected = []
+        if not settings.get("obj_slider"):
+            expected.append("obj_slider")
+        if focus.get("objective_change_z_um") is None:
+            expected.append("objective_change_z_um")
+        if obj.get("turret_label") in (None, ""):
+            expected.append("turret_label")
+        if obj.get("immersion") is None:
+            expected.append("immersion")
+        if expected:
+            with pytest.raises(ObjectiveChangeRefused) as err:
+                plan_objective_change(settings, obj["id"])
+            for key in expected:
+                assert key in str(err.value), (obj["id"], key)
+        else:
+            plan_objective_change(settings, obj["id"])
+
+
+def test_a_missing_retract_z_refuses_and_names_the_key():
+    settings = ows3_with_test_values()
+    del settings["stage"]["focus"]["objective_change_z_um"]
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="stage.focus.objective_change_z_um"):
+        change_objective(core, settings, "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+
+
+def test_a_target_without_a_turret_label_refuses():
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="1.2NA_WATER_60x.*turret_label"):
+        change_objective(core, ows3_with_test_values(), "1.2NA_WATER_60x")
+    assert moving_calls(core) == []
+
+
+def test_an_unknown_objective_refuses():
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="not in hardware.objectives"):
+        change_objective(core, ows3_with_test_values(), "OBJ_DOES_NOT_EXIST")
+    assert moving_calls(core) == []
+
+
+def test_a_retract_z_outside_the_limits_refuses():
+    settings = ows3_with_test_values()
+    settings["stage"]["focus"]["objective_change_z_um"] = 5000.0
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="outside"):
+        change_objective(core, settings, "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+
+
+def test_two_objectives_on_one_label_refuses():
+    settings = ows3_with_test_values()
+    settings["hardware"]["objectives"][1]["turret_label"] = "2-"
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="same turret_label"):
+        change_objective(core, settings, "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+
+
+def test_a_label_the_nosepiece_does_not_have_refuses():
+    settings = ows3_with_test_values()
+    settings["hardware"]["objectives"][1]["turret_label"] = "7-"
+    core = FakeCore()
+    with pytest.raises(ObjectiveChangeRefused, match="7-"):
+        change_objective(core, settings, "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+
+
+# ------------------------------------------------------------ the sequence
+
+
+def test_retract_comes_before_the_turret_and_z_returns_by_the_offsets():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    moves = moving_calls(core)
+    assert moves[0] == ("set_position", 100.0)
+    assert moves[1] == ("set_property", "Nosepiece", "Label", "3-")
+    # 1500 + (12 - 0): the configured offsets, nothing else.
+    assert moves[2] == ("set_position", 1512.0)
+    assert len(moves) == 3
+    assert result.status == "changed"
+    assert result.objective_id == "0.75NA_AIR_20x"
+    assert result.previous_objective_id == "0.5NA_AIR_10x"
+    assert result.z_um == 1512.0
+    assert not result.retracted
+    # the turret move is waited for before Z moves again
+    i_label = core.calls.index(("set_property", "Nosepiece", "Label", "3-"))
+    assert ("wait_for_device", "Nosepiece") in core.calls[i_label:]
+
+
+def test_without_an_offset_the_swap_ends_retracted():
+    core = FakeCore(label="5-", z=1500.0)
+    settings = ows3_with_test_values()
+    # 1.3NA_OIL_40x -> 1.4NA_OIL_60x has offsets; drop the target's.
+    del settings["hardware"]["objectives"][4]["focus_offset_um"]
+    result = change_objective(core, settings, "1.4NA_OIL_60x")
+    assert core.z_moves() == [100.0]
+    assert result.retracted
+    assert result.z_um == 100.0
+    assert "Refocus" in result.message
+
+
+def test_z_already_further_retracted_is_not_moved_toward_the_sample():
+    # OWS3 retracts toward LOW Z; at Z=50 the objective is already below the 100 um retract Z.
+    core = FakeCore(label="2-", z=50.0)
+    settings = ows3_with_test_values()
+    del settings["hardware"]["objectives"][1]["focus_offset_um"]
+    change_objective(core, settings, "0.75NA_AIR_20x")
+    assert core.z_moves() == []
+
+
+def test_a_return_z_outside_the_limits_stays_retracted():
+    core = FakeCore(label="2-", z=2795.0)
+    result = change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.z_moves() == [100.0]
+    assert result.retracted
+    assert "outside" in result.message
+
+
+def test_the_objective_already_in_place_moves_nothing():
+    core = FakeCore(label="3-", z=1500.0)
+    result = change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+    assert result.status == "already_in_place"
+
+
+def test_the_focus_device_is_set_and_restored():
+    core = FakeCore(label="2-", z=1500.0, focus_device="OtherZ")
+    change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert ("set_focus_device", "ZDrive") in core.calls
+    assert core.focus_device == "OtherZ"
+
+
+# ------------------------------------------------------------ immersion
+
+
+def test_an_immersion_change_with_no_person_refuses_before_moving():
+    core = FakeCore(label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeRefused, match="air to oil"):
+        change_objective(core, ows3_with_test_values(), "1.3NA_OIL_40x")
+    assert moving_calls(core) == []
+
+
+def test_an_immersion_change_pauses_after_the_retract():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, ows3_with_test_values(), "1.3NA_OIL_40x", pause_for_medium=True)
+    assert result.status == "medium_needed"
+    assert core.z_moves() == [100.0]
+    assert core.label_sets() == []
+    assert result.retracted
+    assert result.z_before_um == 1500.0
+    assert result.from_immersion == "air" and result.to_immersion == "oil"
+
+
+def test_a_confirmed_immersion_change_continues_from_the_pre_swap_z():
+    settings = ows3_with_test_values()
+    core = FakeCore(label="2-", z=1500.0)
+    first = change_objective(core, settings, "1.3NA_OIL_40x", pause_for_medium=True)
+    second = change_objective(
+        core, settings, "1.3NA_OIL_40x", medium_confirmed=True, z_before_um=first.z_before_um
+    )
+    assert core.label_sets() == ["5-"]
+    # 1500 + (30 - 0), from the Z before the first call, not from the retracted Z.
+    assert core.z_moves() == [100.0, 1530.0]
+    assert second.status == "changed"
+
+
+def test_an_unknown_current_objective_counts_as_an_immersion_change():
+    core = FakeCore(label="Open Hole", z=1500.0)
+    with pytest.raises(ObjectiveChangeRefused, match="not known"):
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert moving_calls(core) == []
+
+
+def test_water_to_water_is_not_an_immersion_change():
+    settings = ows3_with_test_values()
+    settings["hardware"]["objectives"][5]["turret_label"] = "6-"
+    settings["hardware"]["objectives"][4]["turret_label"] = None
+    core = FakeCore(label="4-", z=1500.0)
+    result = change_objective(core, settings, "1.2NA_WATER_60x")
+    assert result.status == "changed"
+
+
+# ------------------------------------------------------------ failures
+
+
+def test_a_turret_failure_leaves_z_retracted_and_says_so():
+    core = FakeCore(label="2-", z=1500.0, fail_on={"set_property": lambda *a: True})
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.z_moves() == [100.0]
+    assert err.value.retracted
+    assert "retracted" in str(err.value)
+    assert core.focus_device == "ZDrive"
+
+
+def test_a_turret_that_does_not_arrive_is_a_failure():
+    core = FakeCore(label="2-", z=1500.0)
+    core.ignore_label_set = True
+    with pytest.raises(ObjectiveChangeFailed, match="reports '2-'"):
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.z_moves() == [100.0]
+
+
+def test_a_failed_return_move_goes_back_to_the_retract_z():
+    core = FakeCore(label="2-", z=1500.0, fail_on={"set_position": lambda z: z == 1512.0})
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.z_moves() == [100.0, 1512.0, 100.0]
+    assert err.value.retracted
+
+
+def test_a_failed_retract_moves_nothing_else():
+    core = FakeCore(label="2-", z=1500.0, fail_on={"set_position": lambda z: True})
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.label_sets() == []
+    assert not err.value.retracted
+
+
+def test_an_unconfigured_z_is_never_commanded_through_the_hardware_method():
+    """The old swap_objective sent Z to 0 when a mode_positions value was missing."""
+    settings = {
+        "stage": {"z_stage": "ZDrive", "limits": {"z_um": {"low": 0, "high": 2800}}},
+        "obj_slider": ["Nosepiece", "Label"],
+        "acquisition_profiles": {"bf_20x": {"objective": "OBJ_20X"}},
+        "mode_positions": {"bf_20x": {"turret_label": "3-"}},
+        "objective_swap_sequences": {
+            "high_mag": {
+                "objectives": ["OBJ_20X"],
+                "sequence": [
+                    {"action": "set_turret"},
+                    {"action": "move_position", "device_key": "z_stage", "value_key": "z"},
+                ],
+            }
+        },
+    }
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = FakeCore(label="2-", z=1500.0)
+    hw.settings = settings
+    with pytest.raises(ObjectiveChangeRefused):
+        hw.swap_objective("bf_20x")
+    assert 0 not in hw.core.z_moves()
+    assert hw.core.z_moves() == []
+
+
+def test_the_hardware_method_records_the_objective_in_use():
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = FakeCore(label="2-", z=1500.0)
+    hw.settings = ows3_with_test_values()
+    hw.swap_objective("0.75NA_AIR_20x")
+    assert hw.settings["objective_in_use"] == "0.75NA_AIR_20x"
+    assert hw.settings["microscope"]["objective_in_use"] == "0.75NA_AIR_20x"
+
+
+def test_the_hardware_method_remembers_the_pre_swap_z_across_the_medium_pause():
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = FakeCore(label="2-", z=1500.0)
+    hw.settings = ows3_with_test_values()
+    first = hw.swap_objective("1.3NA_OIL_40x", pause_for_medium=True)
+    assert first.status == "medium_needed"
+    second = hw.swap_objective("1.3NA_OIL_40x", medium_confirmed=True)
+    assert second.status == "changed"
+    assert hw.core.z_moves() == [100.0, 1530.0]

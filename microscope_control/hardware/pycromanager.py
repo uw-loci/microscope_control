@@ -280,10 +280,6 @@ class PycromanagerHardware(MicroscopeHardware):
         # name in acquisition_profiles.
         self._active_profile: "str | None" = None
 
-        # Objective swap is available when config defines sequences
-        if self.settings.get("objective_swap_sequences"):
-            logger.info("Objective swap sequences found in config")
-
     # --- Camera registry (multi-camera support) ---
 
     def _detect_camera_name(self) -> str:
@@ -2729,118 +2725,57 @@ class PycromanagerHardware(MicroscopeHardware):
     # delegated through MicroscopeHardware -> self._rotation_stage.
     # See hardware/rotation.py for PIZRotationStage, ThorRotationStage, DummyRotationStage.
 
-    def swap_objective(self, target_profile: str) -> None:
-        """Swap objective lens using config-driven sequences.
+    def swap_objective(
+        self,
+        target_objective: str,
+        *,
+        medium_confirmed: bool = False,
+        pause_for_medium: bool = False,
+    ):
+        """Change to an objective: retract Z, turn the turret, return to focus or stay retracted.
 
-        Reads ``objective_swap_sequences`` from settings to determine the
-        safe order of operations for switching objectives. Different
-        objectives may require different Z/turret/F staging sequences
-        (e.g., low-mag objectives can move Z first, high-mag must move
-        the turret first to avoid collisions).
-
-        Config example::
-
-            objective_swap_sequences:
-              low_mag:
-                objectives: ['OBJ_4X_001']
-                sequence:
-                  - {action: set_focus_device, device_key: z_stage}
-                  - {action: move_position, device_key: z_stage, value_key: z}
-                  - {action: set_turret}
-                  - {action: set_focus_device, device_key: f_stage}
-              high_mag:
-                objectives: ['OBJ_20X_001']
-                sequence:
-                  - {action: set_turret}
-                  - {action: set_focus_device, device_key: z_stage}
-                  - {action: move_position, device_key: z_stage, value_key: z}
-                  - {action: set_focus_device, device_key: f_stage}
-                  - {action: move_position, device_key: f_stage, value_key: f}
+        See ``hardware/objective_change.py`` for the config keys and the sequence. After a
+        change ``objective_in_use`` (top level and under ``microscope``) names the new objective.
 
         Args:
-            target_profile: Acquisition profile name whose objective to switch to.
+            target_objective: objective id from ``hardware.objectives``.
+            medium_confirmed: the user has added or cleaned the immersion medium.
+            pause_for_medium: a person can be asked; an immersion change stops after the
+                retract (status ``medium_needed``) and the Z before it is kept for the
+                confirmed call.
+
+        Returns:
+            ObjectiveChangeResult.
+
+        Raises:
+            ObjectiveChangeRefused: nothing moved.
+            ObjectiveChangeFailed: something moved; the message says where the scope is.
         """
-        swap_sequences = self.settings.get("objective_swap_sequences")
-        if not swap_sequences:
-            logger.debug("No objective_swap_sequences in config, skipping")
-            return
+        from microscope_control.hardware.objective_change import change_objective
 
-        profiles = self.settings.get("acquisition_profiles", {})
-        profile = profiles.get(target_profile, {})
-        target_objective = profile.get("objective")
-        if not target_objective:
-            logger.debug("No objective in profile '%s'", target_profile)
-            return
-
-        # Find which sequence group this objective belongs to
-        sequence_steps = None
-        for group_name, group_config in swap_sequences.items():
-            if not isinstance(group_config, dict):
-                continue
-            obj_list = group_config.get("objectives", [])
-            if target_objective in obj_list:
-                sequence_steps = group_config.get("sequence", [])
-                logger.info(
-                    "Objective swap: using '%s' sequence for %s", group_name, target_objective
-                )
-                break
-
-        if sequence_steps is None:
-            logger.debug("Objective '%s' not in any swap sequence, skipping", target_objective)
-            return
-
-        # Get turret device and desired position from config
-        obj_slider = self.settings.get("obj_slider")
-        if not obj_slider:
-            logger.warning("No obj_slider config, cannot swap objective")
-            return
-
-        # Check if turret is already at the right position
-        mode_positions = self.settings.get("mode_positions", {})
-        mode_pos = mode_positions.get(target_profile, {})
-        desired_turret_label = mode_pos.get("turret_label")
-
-        if desired_turret_label:
-            current_label = self.core.get_property(*obj_slider)
-            if current_label == desired_turret_label:
-                logger.info("Objective already at %s, no swap needed", desired_turret_label)
-                return
-
-        # Execute the sequence
-        stage_config = self.settings.get("stage", {})
-        for step in sequence_steps:
-            if not isinstance(step, dict):
-                continue
-            action = step.get("action")
-            device_key = step.get("device_key")
-
-            if action == "set_focus_device" and device_key:
-                device = stage_config.get(device_key)
-                if device:
-                    self.core.set_focus_device(device)
-                    logger.debug("Focus device set to %s", device)
-
-            elif action == "move_position" and device_key:
-                device = stage_config.get(device_key)
-                value_key = step.get("value_key")
-                value = mode_pos.get(value_key, 0) if value_key else 0
-                if device:
-                    self.core.set_position(value)
-                    self.core.wait_for_device(device)
-                    logger.debug("Moved %s to %.1f", device, value)
-
-            elif action == "set_turret":
-                if desired_turret_label and obj_slider:
-                    self.core.set_property(*obj_slider, desired_turret_label)
-                    self.core.wait_for_device(obj_slider[0])
-                    logger.debug("Turret set to %s", desired_turret_label)
-
-            elif action == "wait":
-                self.core.wait_for_system()
-
-        # Always restore Z as the focus device
-        z_stage = stage_config.get("z_stage")
-        if z_stage:
-            self.core.set_focus_device(z_stage)
-
-        logger.info("Objective swap complete for profile: %s", target_profile)
+        pending = getattr(self, "_pending_medium_change", None)
+        z_before = None
+        if medium_confirmed and pending and pending.get("target") == target_objective:
+            z_before = pending.get("z_before_um")
+        self._pending_medium_change = None
+        stage = getattr(self, "_stage", None)
+        result = change_objective(
+            self.core,
+            self.settings,
+            target_objective,
+            medium_confirmed=medium_confirmed,
+            pause_for_medium=pause_for_medium,
+            z_before_um=z_before,
+            lock=getattr(stage, "lock", None),
+        )
+        if result.status == "medium_needed":
+            self._pending_medium_change = {
+                "target": target_objective,
+                "z_before_um": result.z_before_um,
+            }
+        else:
+            self.settings["objective_in_use"] = target_objective
+            microscope = self.settings.get("microscope")
+            if isinstance(microscope, dict):
+                microscope["objective_in_use"] = target_objective
+        return result
