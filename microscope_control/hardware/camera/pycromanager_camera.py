@@ -162,10 +162,7 @@ class PycromanagerCamera(Camera):
 
         # Handle debayering: "auto" uses camera type detection, True forces it,
         # False suppresses it (needed for raw Bayer data in PPM workflows)
-        if debayering == "auto" or debayering:
-            needs_debayer = self._should_debayer()
-        else:
-            needs_debayer = False
+        needs_debayer = self._should_debayer() if debayering == "auto" or debayering else False
         if needs_debayer:
             self._set_debayer_mode_for_snap(color_off=True)
 
@@ -520,23 +517,24 @@ class PycromanagerCamera(Camera):
             # Logged once per session (per-frame would spam the log).
             if tag_dims is not None:
                 tw, th = tag_dims
-                if tw != int(width) or th != int(height):
-                    if not getattr(self, "_live_dim_warn_logged", False):
-                        logger.warning(
-                            "LIVE: per-frame dimension mismatch -- core says "
-                            "%dx%d, frame tags say %dx%d (delta_rows=%d, "
-                            "delta_cols=%d). Normal while streaming autofocus "
-                            "holds its crop ROI; frames are reshaped by the tag "
-                            "geometry so no stale rows are shown. Logged once "
-                            "per camera instance.",
-                            width,
-                            height,
-                            tw,
-                            th,
-                            int(height) - th,
-                            int(width) - tw,
-                        )
-                        self._live_dim_warn_logged = True
+                if (tw != int(width) or th != int(height)) and not getattr(
+                    self, "_live_dim_warn_logged", False
+                ):
+                    logger.warning(
+                        "LIVE: per-frame dimension mismatch -- core says "
+                        "%dx%d, frame tags say %dx%d (delta_rows=%d, "
+                        "delta_cols=%d). Normal while streaming autofocus "
+                        "holds its crop ROI; frames are reshaped by the tag "
+                        "geometry so no stale rows are shown. Logged once "
+                        "per camera instance.",
+                        width,
+                        height,
+                        tw,
+                        th,
+                        int(height) - th,
+                        int(width) - tw,
+                    )
+                    self._live_dim_warn_logged = True
 
             # First-frame buffer-size probe -- runs once after start.
             # Records the actual size of the first delivered frame vs

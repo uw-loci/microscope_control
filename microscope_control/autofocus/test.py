@@ -564,7 +564,7 @@ def _write_sweep_test_results(
             f"Samples:   {len(samples)} ({n_windows} window"
             f"{'s' if n_windows != 1 else ''})"
         )
-        props = dict(boxstyle="round", facecolor="lightyellow", alpha=0.7)
+        props = {"boxstyle": "round", "facecolor": "lightyellow", "alpha": 0.7}
         ax.text(
             0.02,
             0.98,
@@ -974,7 +974,7 @@ def _generate_diagnostic_scan_plot(
         textstr += f'  Symmetry: {validation["symmetry_score"]:.2f}'
 
         box_color = "lightgreen" if validation["is_valid"] else "lightcoral"
-        props = dict(boxstyle="round", facecolor=box_color, alpha=0.5)
+        props = {"boxstyle": "round", "facecolor": box_color, "alpha": 0.5}
         ax.text(
             0.02,
             0.98,
@@ -1462,7 +1462,7 @@ Status:
             fontsize=10,
             verticalalignment="top",
             fontfamily="monospace",
-            bbox=dict(boxstyle="round", facecolor="wheat", alpha=0.3),
+            bbox={"boxstyle": "round", "facecolor": "wheat", "alpha": 0.3},
         )
 
         plt.tight_layout()

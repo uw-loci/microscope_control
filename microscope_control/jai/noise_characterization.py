@@ -589,8 +589,8 @@ class JAINoiseCharacterization:
         # Plot 2: SNR heatmap
         fig, axes = plt.subplots(1, 3, figsize=(15, 5))
 
-        gains = sorted(set(r.unified_gain for r in results.results))
-        exposures = sorted(set(r.exposure_ms for r in results.results))
+        gains = sorted({r.unified_gain for r in results.results})
+        exposures = sorted({r.exposure_ms for r in results.results})
 
         for i, ch in enumerate(colors):
             snr_matrix = np.zeros((len(gains), len(exposures)))

@@ -783,7 +783,7 @@ class AutofocusBenchmark:
             z_error = abs(final_z - reference_z)
 
             # Get current position to verify
-            actual_pos = self.hardware.get_current_position()
+            self.hardware.get_current_position()
 
             # Determine if this is a TRUE success (close to reference)
             # vs autofocus found a local peak but not the true focus
@@ -898,7 +898,7 @@ class AutofocusBenchmark:
         time.sleep(0.1)  # Brief settle time
 
         # Get score metric function
-        score_metric = AutofocusUtils.score_metric(metric_name)
+        AutofocusUtils.score_metric(metric_name)
 
         # Run sweep drift check with timing
         start_time = time.perf_counter()
@@ -1067,7 +1067,7 @@ class AutofocusBenchmark:
 
         # Performance by distance
         summary["by_distance"] = {}
-        for distance in set(r.distance_from_focus for r in self.results):
+        for distance in {r.distance_from_focus for r in self.results}:
             dist_results = [r for r in successful if r.distance_from_focus == distance]
             if dist_results:
                 summary["by_distance"][f"{distance:.1f}um"] = {
@@ -1079,7 +1079,7 @@ class AutofocusBenchmark:
 
         # Performance by metric
         summary["by_metric"] = {}
-        for metric in set(r.score_metric_name for r in self.results):
+        for metric in {r.score_metric_name for r in self.results}:
             metric_results = [r for r in successful if r.score_metric_name == metric]
             if metric_results:
                 summary["by_metric"][metric] = {
@@ -1102,7 +1102,7 @@ class AutofocusBenchmark:
         if standard_results:
             # Compare n_steps values
             summary["comparative_analysis"]["by_n_steps"] = {}
-            for n_steps in set(r.n_steps for r in standard_results):
+            for n_steps in {r.n_steps for r in standard_results}:
                 n_step_results = [r for r in standard_results if r.n_steps == n_steps]
                 all_n_step = [
                     r
@@ -1121,7 +1121,7 @@ class AutofocusBenchmark:
 
             # Compare search_range values
             summary["comparative_analysis"]["by_search_range"] = {}
-            for search_range in set(r.search_range_um for r in standard_results):
+            for search_range in {r.search_range_um for r in standard_results}:
                 range_results = [r for r in standard_results if r.search_range_um == search_range]
                 all_range = [
                     r
@@ -1140,7 +1140,7 @@ class AutofocusBenchmark:
 
             # Compare interp_kind values
             summary["comparative_analysis"]["by_interp_kind"] = {}
-            for interp_kind in set(r.interp_kind for r in standard_results):
+            for interp_kind in {r.interp_kind for r in standard_results}:
                 interp_results = [r for r in standard_results if r.interp_kind == interp_kind]
                 all_interp = [
                     r
@@ -1162,7 +1162,7 @@ class AutofocusBenchmark:
         if adaptive_results:
             # Compare initial_step values (stored as search_range_um / 2)
             summary["comparative_analysis"]["by_initial_step"] = {}
-            initial_steps = set(r.search_range_um / 2 for r in adaptive_results)
+            initial_steps = {r.search_range_um / 2 for r in adaptive_results}
             for initial_step in initial_steps:
                 step_results = [
                     r for r in adaptive_results if abs(r.search_range_um / 2 - initial_step) < 0.1

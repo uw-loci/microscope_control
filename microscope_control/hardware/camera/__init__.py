@@ -13,9 +13,13 @@ __all__ = [
 
 # Optional: Export concrete implementations if pycromanager is installed
 try:
-    from microscope_control.hardware.camera.pycromanager_camera import PycromanagerCamera
-    from microscope_control.hardware.camera.jai_camera import JAICamera
-    from microscope_control.hardware.camera.laser_scanning_camera import LaserScanningCamera
+    from microscope_control.hardware.camera.pycromanager_camera import (
+        PycromanagerCamera,  # noqa: F401 (re-exported)
+    )
+    from microscope_control.hardware.camera.jai_camera import JAICamera  # noqa: F401 (re-exported)
+    from microscope_control.hardware.camera.laser_scanning_camera import (
+        LaserScanningCamera,  # noqa: F401 (re-exported)
+    )
 
     __all__.extend(["PycromanagerCamera", "JAICamera", "LaserScanningCamera"])
 except ImportError:

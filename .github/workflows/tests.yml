@@ -30,9 +30,10 @@ jobs:
           pip install "microscope-imageprocessing @ git+https://github.com/uw-loci/microscope_imageprocessing@main"
           pip install -e ".[dev]"
 
-      - name: Check formatting
+      - name: Check formatting and lint
         run: |
           black --check .
+          ruff check .
 
       # After the formatting check, so black does not read the configs repo's scripts.
       - name: Checkout microscope configurations (tests load config_OWS3.yml)

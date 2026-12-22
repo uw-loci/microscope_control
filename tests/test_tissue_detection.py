@@ -25,13 +25,13 @@ class TestRefinedEntropy:
         """Empty image should be detected as empty using refined entropy."""
         # Synthetic empty image has entropy ~2.1 due to added noise
         result = EmptyRegionDetector.refined_entropy(synthetic_empty_image, entropy_threshold=3.0)
-        assert result["is_empty"] == True
+        assert result["is_empty"]
 
     def test_refined_entropy_tissue_not_empty(self, synthetic_tissue_image):
         """Tissue image should NOT be detected as empty."""
         # Synthetic tissue image has entropy ~4.5 due to texture/variation
         result = EmptyRegionDetector.refined_entropy(synthetic_tissue_image, entropy_threshold=3.0)
-        assert result["is_empty"] == False
+        assert not result["is_empty"]
 
     def test_refined_entropy_with_different_window_sizes(self, synthetic_tissue_image):
         """Different window sizes should affect entropy calculation."""
@@ -68,7 +68,7 @@ class TestSaturationWithContext:
 
         # Should be close to 1.0 (highly saturated white)
         assert result["empty_ratio"] > 0.8
-        assert result["is_empty"] == True
+        assert result["is_empty"]
 
     def test_saturation_with_roi_context(self, synthetic_tissue_image):
         """Saturation detection should work with different window sizes."""
@@ -123,7 +123,7 @@ class TestColorSpaceAnalysis:
         result = EmptyRegionDetector.color_space_analysis(white_image)
 
         # White has high V, low S - should be detected as empty-like
-        assert result["is_empty"] == True
+        assert result["is_empty"]
         assert result["mean_brightness"] > 240
         assert result["mean_saturation"] < 0.1
 
@@ -149,14 +149,14 @@ class TestRecommendedCombo:
         result = EmptyRegionDetector.recommended_combo(synthetic_empty_image)
 
         # Empty image should be detected as empty
-        assert result["is_empty"] == True
+        assert result["is_empty"]
 
     def test_recommended_combo_tissue_detection(self, synthetic_tissue_image):
         """Recommended combo should correctly identify tissue regions."""
         result = EmptyRegionDetector.recommended_combo(synthetic_tissue_image)
 
         # Tissue image should NOT be detected as empty
-        assert result["is_empty"] == False
+        assert not result["is_empty"]
 
     def test_recommended_combo_returns_score(self, synthetic_tissue_image):
         """Recommended combo should return dict with numeric scores."""
@@ -195,7 +195,7 @@ class TestEdgeCases:
 
     def test_small_image(self):
         """Small images should be handled gracefully."""
-        small_image = np.random.randint(0, 255, (50, 50, 3), dtype=np.uint8)
+        small_image = np.random.default_rng().integers(0, 255, (50, 50, 3), dtype=np.uint8)
 
         # Should not crash with small images
         try:
@@ -207,7 +207,7 @@ class TestEdgeCases:
 
     def test_grayscale_image_handling(self):
         """Methods should handle grayscale images if possible."""
-        grayscale = np.random.randint(0, 255, (256, 256), dtype=np.uint8)
+        grayscale = np.random.default_rng().integers(0, 255, (256, 256), dtype=np.uint8)
 
         # refined_entropy should work with grayscale
         try:
@@ -222,7 +222,7 @@ class TestEdgeCases:
     def test_uint16_image_handling(self):
         """Methods should handle uint16 images from microscopy cameras."""
         # Create uint16 tissue-like image
-        uint16_image = np.random.randint(5000, 15000, (256, 256, 3), dtype=np.uint16)
+        uint16_image = np.random.default_rng().integers(5000, 15000, (256, 256, 3), dtype=np.uint16)
 
         try:
             # Convert to uint8 if needed or handle directly

@@ -44,7 +44,7 @@ def synthetic_focused_image():
         img[:, i : i + 10] = 255
 
     # Add some noise for texture
-    noise = np.random.randint(0, 30, (size, size), dtype=np.uint8)
+    noise = np.random.default_rng().integers(0, 30, (size, size), dtype=np.uint8)
     img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
     return img
@@ -93,7 +93,7 @@ def synthetic_empty_image():
     img = np.full((size, size, 3), background_value, dtype=np.uint8)
 
     # Add minimal noise to simulate camera noise
-    noise = np.random.randint(-5, 5, (size, size, 3), dtype=np.int16)
+    noise = np.random.default_rng().integers(-5, 5, (size, size, 3), dtype=np.int16)
     img = np.clip(img.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
     # Generated at 512 x 512 as before; the detectors under test run a Python callback
@@ -113,17 +113,17 @@ def synthetic_tissue_image():
     img = np.zeros((size, size, 3), dtype=np.uint8)
 
     # Create colored regions simulating tissue
-    img[:, :, 0] = 200 + np.random.randint(-50, 50, (size, size))  # Red channel
-    img[:, :, 1] = 150 + np.random.randint(-50, 50, (size, size))  # Green channel
-    img[:, :, 2] = 180 + np.random.randint(-50, 50, (size, size))  # Blue channel
+    img[:, :, 0] = 200 + np.random.default_rng().integers(-50, 50, (size, size))  # Red channel
+    img[:, :, 1] = 150 + np.random.default_rng().integers(-50, 50, (size, size))  # Green channel
+    img[:, :, 2] = 180 + np.random.default_rng().integers(-50, 50, (size, size))  # Blue channel
 
     # Add some texture (spots, fibers)
     for _ in range(100):
-        x, y = np.random.randint(0, size, 2)
-        radius = np.random.randint(5, 20)
+        x, y = np.random.default_rng().integers(0, size, 2)
+        radius = np.random.default_rng().integers(5, 20)
         y_grid, x_grid = np.ogrid[:size, :size]
         mask = (x_grid - x) ** 2 + (y_grid - y) ** 2 <= radius**2
-        img[mask] = np.random.randint(50, 150, 3)
+        img[mask] = np.random.default_rng().integers(50, 150, 3)
 
     # Generated at 512 x 512 as before; the detectors under test run a Python callback
     # per pixel, so the tests get a corner, which has the same statistics.

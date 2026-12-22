@@ -2265,9 +2265,8 @@ class JAIWhiteBalanceCalibrator:
         # Stop live mode if running
         if hasattr(self.hardware, "camera"):
             self.hardware.camera.stop_if_streaming()
-        elif self.hardware.core.is_sequence_running():
-            if self.hardware.studio is not None:
-                self.hardware.studio.live().set_live_mode(False)
+        elif self.hardware.core.is_sequence_running() and self.hardware.studio is not None:
+            self.hardware.studio.live().set_live_mode(False)
         logger.info("Ensured camera not streaming before calibration")
 
         # Set initial exposure on all channels
@@ -2365,9 +2364,8 @@ class JAIWhiteBalanceCalibrator:
         # Stop live mode if running - camera properties cannot be changed during live streaming
         if hasattr(self.hardware, "camera"):
             self.hardware.camera.stop_if_streaming()
-        elif self.hardware.core.is_sequence_running():
-            if self.hardware.studio is not None:
-                self.hardware.studio.live().set_live_mode(False)
+        elif self.hardware.core.is_sequence_running() and self.hardware.studio is not None:
+            self.hardware.studio.live().set_live_mode(False)
         logger.info("Ensured camera not streaming before calibration")
 
         if output_path is not None:
@@ -2394,10 +2392,7 @@ class JAIWhiteBalanceCalibrator:
             # Crossed polarizers need much longer exposures since most light is blocked
             # Hardware supports up to ~7900ms at min frame rate (0.125 Hz)
             # Use 2000ms limit for crossed (dim), 500ms for others (reasonable calibration speed)
-            if name == "crossed":
-                max_exp = 2000.0
-            else:
-                max_exp = 500.0
+            max_exp = 2000.0 if name == "crossed" else 500.0
 
             logger.info(
                 f"PPM WB: Calibrating '{name}' at {angle} deg, "

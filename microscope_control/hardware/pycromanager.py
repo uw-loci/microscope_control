@@ -33,6 +33,7 @@ import numpy as np
 import skimage.filters
 import scipy.interpolate
 import matplotlib.pyplot as plt
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -404,9 +405,8 @@ class PycromanagerHardware(MicroscopeHardware):
             camera_name = self._camera_name
         id_detectors = self.settings.get("id_detector", {})
         for det_id, det_config in id_detectors.items():
-            if isinstance(det_config, dict):
-                if det_config.get("device") == camera_name:
-                    return det_config
+            if isinstance(det_config, dict) and det_config.get("device") == camera_name:
+                return det_config
         return {}
 
     def get_camera_for_detector(self, detector_id: str):
@@ -1046,10 +1046,8 @@ class PycromanagerHardware(MicroscopeHardware):
                 )
 
         # 3. Final system wait to ensure all safety states are applied
-        try:
+        with contextlib.suppress(Exception):
             self.core.wait_for_system()
-        except Exception:
-            pass
         logger.info("SAFETY: PMT protection sequence complete")
 
     @staticmethod
@@ -2525,10 +2523,7 @@ class PycromanagerHardware(MicroscopeHardware):
                 break
 
             boundary_z = z_arr[best_idx]
-            if best_idx == len(z_arr) - 1:
-                new_center = boundary_z + half
-            else:
-                new_center = boundary_z - half
+            new_center = boundary_z + half if best_idx == len(z_arr) - 1 else boundary_z - half
 
             # Don't chase a boundary peak past the drift cap. A run of
             # same-direction extensions is the signature of a contrast-

@@ -22,6 +22,7 @@ Note:
     with support for individual channel control (PR #781 or later).
 """
 
+import contextlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -818,15 +819,13 @@ class JAICameraProperties:
 
         if self.is_individual_gain_enabled():
             settings["per_channel_analog_gains"] = self.get_analog_gains()
-            try:
+            # Digital gains may not be available
+            with contextlib.suppress(Exception):
                 settings["per_channel_digital_gains"] = self.get_digital_gains()
-            except Exception:
-                pass  # Digital gains may not be available
 
-        try:
+        # Black levels may not be available
+        with contextlib.suppress(Exception):
             settings["black_levels"] = self.get_black_levels()
-        except Exception:
-            pass  # Black levels may not be available
 
         # Build combined settings for easy application
         combined = {}

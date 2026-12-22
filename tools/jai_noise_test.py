@@ -134,7 +134,7 @@ def run_test_grid(conn, output_dir, num_noise_frames=10):
     conn.set_camera_mode(exp_individual=False, gain_individual=False)
     time.sleep(0.5)
 
-    total_tests = (
+    (
         len(unified_gains) * len(exposures_ms)
         + len(analog_rb_gains) * 2  # R and B sweeps at fixed gain/exposure
     )
@@ -286,7 +286,7 @@ def generate_plots(results, output_dir):
         return
 
     # Convert to numpy arrays for easier filtering
-    arr = {k: np.array([r[k] for r in results]) for k in results[0].keys() if k != "test_type"}
+    arr = {k: np.array([r[k] for r in results]) for k in results[0] if k != "test_type"}
     test_types = [r["test_type"] for r in results]
 
     # ---- Plot 1: Noise vs Unified Gain ----

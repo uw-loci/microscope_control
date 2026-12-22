@@ -151,7 +151,7 @@ class AutofocusUtils:
         # Build all grid points and find the nearest tile for each
         grid_points = np.array([(gx, gy) for gx in grid_xs for gy in grid_ys])
         dists = cdist(grid_points, pos_array)
-        nearest_tile_indices = set(int(np.argmin(row)) for row in dists)
+        nearest_tile_indices = {int(np.argmin(row)) for row in dists}
 
         # Ensure the computed first-AF tile is included
         nearest_tile_indices.add(first_af_index)
@@ -446,7 +446,7 @@ class AutofocusUtils:
         gradient_magnitude = np.sqrt(gx**2 + gy**2)
 
         # Calculate overall texture strength
-        texture_strength = np.std(gradient_magnitude)
+        np.std(gradient_magnitude)
 
         # Identify potential tissue regions using modality-specific intensity ranges
         tissue_mask = (img_norm > tissue_mask_range[0]) & (img_norm < tissue_mask_range[1])

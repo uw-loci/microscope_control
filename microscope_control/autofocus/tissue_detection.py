@@ -31,10 +31,7 @@ class EmptyRegionDetector:
             Dict with 'is_empty' bool, 'mean_entropy' float, and 'entropy_map' array
         """
         # Convert to grayscale if needed
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image.copy()
 
         # Calculate local entropy
         def entropy_filter(window):
@@ -74,10 +71,7 @@ class EmptyRegionDetector:
         Returns:
             Dict with detection results
         """
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image.copy()
 
         # Find saturated pixels
         saturated = gray >= saturation_threshold
@@ -122,18 +116,12 @@ class EmptyRegionDetector:
         Returns:
             Dict with multi-scale analysis results
         """
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image.copy()
 
         variances = []
 
         for scale in scales:
-            if scale != 1.0:
-                scaled = cv2.resize(gray, None, fx=scale, fy=scale)
-            else:
-                scaled = gray.copy()
+            scaled = cv2.resize(gray, None, fx=scale, fy=scale) if scale != 1.0 else gray.copy()
 
             # Calculate local variance
             local_var = ndimage.generic_filter(scaled, np.var, size=5)
@@ -211,10 +199,7 @@ class EmptyRegionDetector:
         Returns:
             Dict with comprehensive analysis results
         """
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image.copy()
 
         # 1. Local variance analysis
         local_var = ndimage.generic_filter(gray, np.var, size=15)
@@ -313,5 +298,5 @@ if __name__ == "__main__":
     for method in methods:
         result = detector.detect_empty_region(empty_image, method=method)
         print(f"{method}: is_empty = {result['is_empty']}")
-        print(f"  Additional metrics: {[k for k in result.keys() if k != 'is_empty']}")
+        print(f"  Additional metrics: {[k for k in result if k != 'is_empty']}")
         print()

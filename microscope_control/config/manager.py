@@ -225,10 +225,9 @@ class ConfigManager:
         profiles = acq_profiles.get("profiles", [])
 
         # Find default settings for objective
-        default_settings = {}
         for default in defaults:
             if default.get("objective") == objective:
-                default_settings = deepcopy(default.get("settings", {}))
+                deepcopy(default.get("settings", {}))
                 break
 
         # Find specific profile

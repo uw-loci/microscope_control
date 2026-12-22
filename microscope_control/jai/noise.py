@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import numpy as np
+import contextlib
 
 logger = logging.getLogger(__name__)
 
@@ -133,10 +134,8 @@ class JAINoiseMeasurement:
                 except Exception:
                     pass
 
-            try:
+            with contextlib.suppress(Exception):
                 unified_gain = self.jai_props.get_unified_gain()
-            except Exception:
-                pass
 
             try:
                 all_gains = self.jai_props.get_analog_gains()
