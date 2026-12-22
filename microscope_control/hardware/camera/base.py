@@ -132,6 +132,14 @@ class Camera(ABC):
         """
         return [1]
 
+    def delivers_full_16_bit(self) -> bool:
+        """Whether delivered frames are rescaled to fill 16 bits, whatever the sensor's depth.
+
+        Default: False. A camera class that rescales its frames (debayering does) overrides
+        this, so saturation is judged against 65535 and not the sensor's own full scale.
+        """
+        return False
+
     def get_binning(self) -> "int | None":
         """Return the current binning factor, or None if it cannot be read.
 

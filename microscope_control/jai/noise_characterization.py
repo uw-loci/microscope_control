@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import numpy as np
+from microscope_imageprocessing.saturation import near_saturation_level
 
 logger = logging.getLogger(__name__)
 
@@ -269,10 +270,14 @@ class JAINoiseCharacterization:
             else:
                 channel_snr[ch] = float("inf") if channel_means[ch] > 0 else 0
 
-        # Check for saturation (assuming 8-bit, threshold at 250)
-        max_val = temporal_mean.max()
-        saturation_threshold = 250 if max_val <= 255 else 64000
-        saturation_pct = 100.0 * np.sum(temporal_mean >= saturation_threshold) / temporal_mean.size
+        # None when the camera's bit depth or the configured fraction is not known.
+        saturation_threshold = near_saturation_level(frames[0])
+        # NaN = not known, so a result is never counted as unsaturated on no evidence.
+        saturation_pct = (
+            float("nan")
+            if saturation_threshold is None
+            else 100.0 * np.sum(temporal_mean >= saturation_threshold) / temporal_mean.size
+        )
 
         return {
             "red_mean": channel_means["red"],

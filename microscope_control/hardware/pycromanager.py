@@ -23,6 +23,7 @@ from microscope_control.hardware.base import (
 from microscope_control.config.profiles import sibling_for_detector
 from microscope_control.hardware.mm_info import record_connection
 from microscope_control.autofocus.core import AutofocusUtils
+from microscope_imageprocessing.saturation import autofocus_saturation_level
 from microscope_imageprocessing.focus import (
     resolve_metric,
     to_gray,
@@ -2164,7 +2165,8 @@ class PycromanagerHardware(MicroscopeHardware):
 
         Crop size: min(512, image_dim) to handle cameras smaller than 512px.
         Selects the best non-saturated channel for multi-channel images.
-        Saturation threshold is derived from image dtype (8-bit: 245, 16-bit: ~64000).
+        A channel whose mean is above saturation.autofocus_channel_fraction of the camera's
+        full scale is not used (microscope_imageprocessing.saturation).
 
         Args:
             pixels: Raw pixel buffer from core.get_tagged_image().pix
@@ -2182,13 +2184,9 @@ class PycromanagerHardware(MicroscopeHardware):
         Returns:
             (score, ch_mean) tuple -- the focus score and channel mean intensity.
         """
-        # Derive saturation threshold from image dtype
-        if pixels.dtype == np.uint16:
-            sat_threshold = 64000.0
-        elif pixels.dtype == np.uint8:
-            sat_threshold = 245.0
-        else:
-            sat_threshold = 245.0  # fallback for other dtypes
+        # None when the camera's bit depth or the configured fraction is not known: then no
+        # channel is ruled out for saturation (the saturation module logs that once).
+        sat_threshold = autofocus_saturation_level(pixels)
 
         # Crop size: use 512x512 or smaller if image is smaller
         crop_half = min(256, cy, cx, img_h - cy, img_w - cx)
@@ -2199,7 +2197,7 @@ class PycromanagerHardware(MicroscopeHardware):
             best_ch = None
             for ch in [0, 1, 2]:  # B, G, R in BGRA
                 roi_test = img[cy - crop_half : cy + crop_half, cx - crop_half : cx + crop_half, ch]
-                if float(np.mean(roi_test)) < sat_threshold:
+                if sat_threshold is None or float(np.mean(roi_test)) < sat_threshold:
                     best_ch = ch
                     break
             if best_ch is None:

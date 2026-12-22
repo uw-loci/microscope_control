@@ -645,6 +645,10 @@ class PycromanagerCamera(Camera):
         """
         pass
 
+    def delivers_full_16_bit(self) -> bool:
+        """True when frames are debayered here: _debayer_image rescales them to 0..65535."""
+        return self._should_debayer()
+
     def _should_debayer(self) -> bool:
         """Whether this camera needs Bayer-pattern debayering.
 
