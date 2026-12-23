@@ -832,3 +832,47 @@ def test_without_a_retract_sign_the_direction_is_said_to_be_unknown():
     result = change_objective(FakeCore(), settings, "0.75NA_AIR_20x", pause_for_medium=True)
     assert "not configured" in result.message and "retract_sign" in result.message
     assert result.retract_sign is None
+
+
+# ------------------------------------------------------------ retract tolerance (TEST-ONLY values)
+
+
+def with_tolerance(value):
+    settings = ows3_with_test_values()
+    settings["stage"]["focus"]["objective_change_z_tolerance_um"] = value
+    return settings
+
+
+def test_a_drive_that_settles_within_the_tolerance_turns_the_turret():
+    core = StallingCore(stop_at=100.3, label="2-", z=1500.0)
+    result = change_objective(core, with_tolerance(0.5), "0.75NA_AIR_20x")
+    assert result.status == "changed"
+    assert core.label_sets() == ["3-"]
+
+
+def test_without_a_tolerance_a_hair_short_stops_and_names_the_key():
+    core = StallingCore(stop_at=100.3, label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    msg = str(err.value)
+    assert "100.3" in msg and "100.0" in msg and "0.300 um" in msg
+    assert "stage.focus.objective_change_z_tolerance_um" in msg
+    assert core.label_sets() == []
+
+
+def test_beyond_the_tolerance_stops_and_says_by_how_much():
+    core = StallingCore(stop_at=101.0, label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, with_tolerance(0.5), "0.75NA_AIR_20x")
+    msg = str(err.value)
+    assert "1.000 um" in msg and "0.5 um" in msg
+    assert core.label_sets() == []
+
+
+@pytest.mark.parametrize("bad", [-0.5, "half", float("nan")])
+def test_an_invalid_tolerance_is_reported_and_z_is_compared_exactly(bad):
+    core = StallingCore(stop_at=100.3, label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, with_tolerance(bad), "0.75NA_AIR_20x")
+    assert "compared exactly" in str(err.value)
+    assert core.label_sets() == []

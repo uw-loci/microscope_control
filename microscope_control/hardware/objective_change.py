@@ -12,6 +12,9 @@ Config keys:
 - The safe retract: ``stage.z_stage``, ``stage.focus.retract_sign`` (``positive`` or
   ``negative``, the Z direction away from the sample), ``stage.focus.objective_change_z_um``
   (the Z to retract to before the turret turns) inside ``stage.limits.z_um``.
+- ``stage.focus.objective_change_z_tolerance_um`` (optional): how far short of the retract Z the
+  drive may read back and still count as retracted, measured from the drive's own readback at
+  the rig. Absent (or invalid, which is reported): Z is compared exactly.
 
 A missing obj_slider, target, turret_label or invalid immersion refuses the change and nothing
 moves. A safe retract that is not usable does not refuse: nothing moves until a person confirms
@@ -97,6 +100,8 @@ class _Plan:
     by_label: Dict[str, str]
     target_id: Optional[str]
     retract_problems: List[str]
+    retract_tolerance: Optional[float] = None
+    tolerance_problem: Optional[str] = None
 
     @property
     def retract_usable(self) -> bool:
@@ -199,6 +204,19 @@ def plan_objective_change(
             f"stage.focus.objective_change_z_um {retract_z} is outside stage.limits.z_um [{low}, {high}]"
         )
 
+    tolerance = None
+    tolerance_problem = None
+    raw_tolerance = focus.get("objective_change_z_tolerance_um")
+    if raw_tolerance is not None:
+        tolerance = _number(raw_tolerance)
+        if tolerance is None or tolerance < 0:
+            tolerance = None
+            tolerance_problem = (
+                f"stage.focus.objective_change_z_tolerance_um {raw_tolerance!r} is not a "
+                "non-negative number, so Z was compared exactly"
+            )
+            logger.warning(tolerance_problem)
+
     objectives: Dict[str, dict] = {}
     for obj in (settings.get("hardware") or {}).get("objectives") or []:
         if isinstance(obj, dict) and obj.get("id"):
@@ -251,6 +269,8 @@ def plan_objective_change(
         by_label=labels,
         target_id=target_id if target is not None else None,
         retract_problems=retract_problems,
+        retract_tolerance=tolerance,
+        tolerance_problem=tolerance_problem,
     )
 
 
@@ -476,11 +496,9 @@ def change_objective(
                 core.wait_for_device(plan.z_device)
                 z_now = None
                 z_now = _number(core.get_position())
-                if z_now is None or not _is_retracted(plan, z_now):
-                    raise RuntimeError(
-                        f"Z reads {z_now} um after the retract to {plan.retract_z} um, not at or beyond "
-                        "it on the retract side; the turret was not turned"
-                    )
+                problem = _retract_readback_problem(plan, z_now)
+                if problem:
+                    raise RuntimeError(problem)
             retracted = True
 
             if medium_change and not medium_confirmed:
@@ -564,6 +582,32 @@ def change_objective(
                     core.set_focus_device(original_focus)
                 except Exception as e:
                     logger.error("Could not restore the focus device %s: %s", original_focus, e)
+
+
+def _retract_readback_problem(plan: "_Plan", z: Optional[float]) -> Optional[str]:
+    """Why the Z read back after the retract does not count as retracted, or None when it does."""
+    if z is None:
+        return f"Z could not be read after the retract to {plan.retract_z} um; the turret was not turned"
+    if _is_retracted(plan, z):
+        return None
+    short = abs(z - plan.retract_z)
+    tol = plan.retract_tolerance
+    if tol is not None and short <= tol:
+        return None
+    text = (
+        f"Z reads {z} um after the retract to {plan.retract_z} um, {short:.3f} um short of it "
+        "toward the sample; the turret was not turned"
+    )
+    if plan.tolerance_problem:
+        text += f" ({plan.tolerance_problem})"
+    elif tol is None:
+        text += (
+            ". If the drive only settles this close to its target, set "
+            "stage.focus.objective_change_z_tolerance_um from its readback measured at the rig"
+        )
+    else:
+        text += f": more than stage.focus.objective_change_z_tolerance_um ({tol} um)"
+    return text
 
 
 def _read_z_without_moving(core, plan: _Plan) -> Optional[float]:
