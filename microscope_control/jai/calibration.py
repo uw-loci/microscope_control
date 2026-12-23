@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+from microscope_imageprocessing.saturation import significant_bits
 import yaml
 
 from microscope_control.jai.properties import JAICameraProperties
@@ -222,9 +223,6 @@ class CalibrationConfig:
     # Defocus offset in micrometers (for PPM calibration on blank slide area)
     defocus_offset_um: Optional[float] = None
 
-    # Bit depth of camera (for target value scaling)
-    bit_depth: int = 8
-
     # Noise constraint parameters (for noise-aware calibration)
     # Maximum acceptable per-channel noise standard deviation
     max_noise_stddev: float = 5.0
@@ -347,6 +345,11 @@ class ConvergenceLog:
         logger.info(f"Saved convergence log to {output_path}")
 
 
+def scale_from_8_bit(value: float, frame_full_scale: float) -> float:
+    """A level given on the 0-255 scale, on the scale of frames with this full scale."""
+    return value * (frame_full_scale / 255.0)
+
+
 class JAIWhiteBalanceCalibrator:
     """
     White balance calibrator for JAI prism cameras.
@@ -452,11 +455,10 @@ class JAIWhiteBalanceCalibrator:
         rb_min, rb_max = self.jai_props.get_rb_analog_range()
         logger.info(f"R/B analog gain range: {rb_min:.2f} to {rb_max:.2f}x")
 
-        # Scale target value for bit depth
-        if config.bit_depth == 16:
-            target = config.target_value * (65535 / 255)
-        else:
-            target = config.target_value
+        # target_value and saturation_threshold are on a 0-255 scale; the frames may not be.
+        frame_full_scale = self._frame_full_scale()
+        target = scale_from_8_bit(config.target_value, frame_full_scale)
+        logger.info(f"Frame full scale: {frame_full_scale:.0f} (target {target:.1f})")
 
         restore_z_callback = None
         original_ppm_angle = None
@@ -535,9 +537,7 @@ class JAIWhiteBalanceCalibrator:
             # control (target/mean) makes tiny adjustments that never escape
             # saturation. Fix: aggressively halve all exposures until no
             # channels are clipped, so Phase 1 starts with real intensity data.
-            sat_threshold = config.saturation_threshold
-            if config.bit_depth == 16:
-                sat_threshold = config.saturation_threshold * (65535 / 255)
+            sat_threshold = scale_from_8_bit(config.saturation_threshold, frame_full_scale)
 
             saturated_channels = [
                 ch for ch in ["red", "green", "blue"] if means[ch] >= sat_threshold
@@ -1261,6 +1261,49 @@ class JAIWhiteBalanceCalibrator:
                 f"be read ({e}). Check the camera connection and its exposure mode, then run "
                 "the calibration again."
             ) from e
+
+    def _frame_full_scale(self) -> float:
+        """The largest value a pixel of the camera's frames can hold right now.
+
+        Snaps one frame for its type. 255 for 8-bit frames. For wider frames: 65535 when
+        the camera class rescales its frames to full 16-bit, else 2**bits - 1 with bits the
+        smaller of Micro-Manager's image bit depth (one Core call) and the significant bits
+        on record for this camera (microscope_imageprocessing.saturation), whichever are
+        known.
+
+        Raises:
+            RuntimeError: no frame, or wider-than-8-bit frames whose depth is not known.
+        """
+        img, _ = self.hardware.snap_image()
+        if img is None:
+            raise RuntimeError("Failed to capture image")
+        dtype = np.asarray(img).dtype
+        if dtype == np.uint8:
+            return 255.0
+        container = float(np.iinfo(dtype).max) if np.issubdtype(dtype, np.integer) else None
+        camera = getattr(self.hardware, "camera", None)
+        rescales = getattr(camera, "delivers_full_16_bit", None)
+        if container is not None and callable(rescales) and rescales():
+            return min(65535.0, container)
+        candidates = []
+        try:
+            core_bits = int(self.hardware.core.get_image_bit_depth())
+            if core_bits > 0:
+                candidates.append(core_bits)
+        except Exception as e:
+            logger.debug(f"Could not read the image bit depth from Micro-Manager: {e}")
+        recorded = significant_bits()
+        if recorded is not None:
+            candidates.append(recorded)
+        if container is None or not candidates:
+            raise RuntimeError(
+                f"White balance calibration stopped: the camera delivers {dtype} frames and "
+                "its bit depth is not known (Micro-Manager reported none and none is on "
+                "record). The target cannot be scaled without it, and 8-bit is not assumed. "
+                "Check the camera's pixel format in Micro-Manager, reconnect, and run the "
+                "calibration again."
+            )
+        return min(float((1 << min(candidates)) - 1), container)
 
     def _capture_and_analyze(self) -> Tuple[Dict[str, float], Dict[str, float]]:
         """
