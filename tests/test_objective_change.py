@@ -601,3 +601,145 @@ def test_a_preview_without_a_retract_z_names_the_key():
     assert result.status == "confirm_needed" and not result.retract_usable
     assert "objective_change_z_um" in result.message
     assert moving_calls(core) == []
+
+
+# ------------------------------------------------------------ the profile after a change
+
+
+class ProfileRecorder:
+    def __init__(self, fail=False):
+        self.calls = []
+        self.fail = fail
+
+    def __call__(self, key, *, move_stage=True, turret=None):
+        self.calls.append((key, move_stage, turret))
+        if self.fail:
+            raise RuntimeError("lamp did not answer")
+        return {"profile": key, "skipped_presets": [], "stage_moved": False}
+
+
+def hardware_with_profile(settings, active="Brightfield_10x", core=None, fail=False):
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = core or FakeCore(label="2-", z=1500.0)
+    hw.settings = settings
+    hw._active_profile = active
+    hw._active_detector_id = "HAMAMATSU_DCAM_01"
+    hw.apply_mode_setup = ProfileRecorder(fail=fail)
+    return hw
+
+
+def test_a_completed_change_applies_the_active_modalitys_profile_and_never_moves_z():
+    hw = hardware_with_profile(ows3_with_test_values())
+    result = hw.swap_objective("0.75NA_AIR_20x")
+    assert hw.apply_mode_setup.calls == [("Brightfield_20x", False, ("Nosepiece", "Label"))]
+    assert result.profile_applied == "Brightfield_20x"
+    assert "Z was not moved by it" in result.profile_message
+
+
+def test_no_profile_is_applied_unless_the_change_completed():
+    hw = hardware_with_profile(ows3_with_test_values())
+    hw.core = FakeCore(label="3-", z=1500.0)
+    assert hw.swap_objective("0.75NA_AIR_20x").status == "already_in_place"
+    hw.core = FakeCore(label="2-", z=1500.0)
+    assert hw.swap_objective("1.3NA_OIL_40x", pause_for_medium=True).status == "medium_needed"
+    hw.settings = without_retract_z()
+    hw.core = FakeCore(label="2-", z=1500.0)
+    assert hw.swap_objective("0.75NA_AIR_20x", pause_for_medium=True).status == "confirm_needed"
+    hw.core = FakeCore(label="2-", z=1500.0, fail_on={"set_property": lambda *a: True})
+    with pytest.raises(ObjectiveChangeFailed):
+        hw.swap_objective("0.75NA_AIR_20x", pause_for_medium=True, clearance_confirmed=True)
+    assert hw.apply_mode_setup.calls == []
+
+
+def test_with_no_active_profile_nothing_is_applied_and_the_lamp_stays():
+    hw = hardware_with_profile(ows3_with_test_values(), active=None)
+    result = hw.swap_objective("0.75NA_AIR_20x")
+    assert result.status == "changed" and result.profile_applied is None
+    assert "No acquisition profile is active" in result.profile_message
+    assert hw.apply_mode_setup.calls == []
+
+
+def test_with_no_profile_for_the_new_objective_nothing_is_applied():
+    settings = ows3_with_test_values()
+    del settings["acquisition_profiles"]["Brightfield_20x"]
+    hw = hardware_with_profile(settings)
+    result = hw.swap_objective("0.75NA_AIR_20x")
+    assert result.profile_applied is None
+    assert "No Brightfield profile is configured for 0.75NA_AIR_20x" in result.profile_message
+    assert hw.apply_mode_setup.calls == []
+
+
+def test_a_failed_profile_leaves_the_change_done_and_says_so():
+    hw = hardware_with_profile(ows3_with_test_values(), fail=True)
+    result = hw.swap_objective("0.75NA_AIR_20x")
+    assert result.status == "changed"
+    assert result.profile_applied is None
+    assert "was not applied: lamp did not answer" in result.profile_message
+    assert hw.settings["objective_in_use"] == "0.75NA_AIR_20x"
+
+
+class _Setting:
+    def __init__(self, device, prop, value):
+        self.d, self.p, self.v = device, prop, value
+
+    def get_device_label(self):
+        return self.d
+
+    def get_property_name(self):
+        return self.p
+
+    def get_property_value(self):
+        return self.v
+
+
+class _Config:
+    def __init__(self, settings):
+        self.s = settings
+
+    def size(self):
+        return len(self.s)
+
+    def get_setting(self, i):
+        return _Setting(*self.s[i])
+
+
+def test_the_profile_skips_a_preset_that_turns_the_turret_and_the_mode_z():
+    core = FakeCore(label="2-", z=1500.0)
+    groups = {
+        ("Light Path", "BF"): [("LightPath", "Label", "BF")],
+        ("Objective", "20x"): [("Nosepiece", "Label", "3-")],
+    }
+    core.get_config_data = lambda g, p: _Config(groups[(g, p)])
+    applied = []
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = core
+    hw.settings = {
+        "acquisition_profiles": {
+            "Brightfield_20x": {
+                "modality": "Brightfield",
+                "mm_setup_presets": [
+                    {"group": "Light Path", "preset": "BF"},
+                    {"group": "Objective", "preset": "20x"},
+                ],
+            }
+        },
+        "mode_positions": {"Brightfield_20x": {"z": 50.0}},
+    }
+    hw._active_detector_id = None
+    hw._camera_registry = {}
+    hw._illumination = None
+    hw._safe_disable_pmt_and_shutters = lambda: applied.append("pmt-safe")
+    hw._disable_all_modality_illuminations = lambda: applied.append("lights-off")
+    hw.get_illumination_for_modality = lambda m: None
+    hw.apply_config_preset = lambda g, p: applied.append((g, p))
+
+    class Stage:
+        def move_z_no_wait(self, z):
+            applied.append(("z", z))
+
+    hw._stage = Stage()
+    report = hw.apply_mode_setup("Brightfield_20x", move_stage=False, turret=("Nosepiece", "Label"))
+    assert applied == ["pmt-safe", "lights-off", ("Light Path", "BF")]
+    assert report["profile"] == "Brightfield_20x"
+    assert report["skipped_presets"] == [["Objective", "20x", "it would change Nosepiece.Label"]]
+    assert report["stage_moved"] is False

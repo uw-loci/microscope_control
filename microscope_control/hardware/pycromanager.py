@@ -739,7 +739,13 @@ class PycromanagerHardware(MicroscopeHardware):
             )
             return None
 
-    def apply_mode_setup(self, profile_name: str) -> None:
+    def apply_mode_setup(
+        self,
+        profile_name: str,
+        *,
+        move_stage: bool = True,
+        turret: Optional[Tuple[str, str]] = None,
+    ) -> Dict[str, Any]:
         """Apply all setup steps for an acquisition profile.
 
         SAFETY: This method enforces a strict sequence to protect PMTs
@@ -761,7 +767,15 @@ class PycromanagerHardware(MicroscopeHardware):
                 lookup. Accepts both the canonical form
                 (``Brightfield_10x``) and legacy short forms
                 (``bf_10x``) via fallback matching.
+            move_stage: False skips step 6 (mode positions Z and F).
+            turret: ``(device, property)`` of the objective turret; a preset whose settings
+                would change it, or cannot be read, is not applied.
+
+        Returns:
+            ``profile`` (the key applied, or None), ``skipped_presets`` (``[group, preset,
+            reason]``) and ``stage_moved``.
         """
+        report: Dict[str, Any] = {"profile": None, "skipped_presets": [], "stage_moved": False}
         profiles = self.settings.get("acquisition_profiles", {})
 
         # Microscopes without profile-based mode setup (e.g. PPM) have no
@@ -773,7 +787,7 @@ class PycromanagerHardware(MicroscopeHardware):
                 "apply_mode_setup('%s'): no acquisition_profiles configured; skipping",
                 profile_name,
             )
-            return
+            return report
 
         # Resolve profile key, stripping any trailing "_<counter>" suffix
         # that the Java extension appends (e.g. Brightfield_10x_8 -> _8).
@@ -786,7 +800,7 @@ class PycromanagerHardware(MicroscopeHardware):
                 profile_name,
                 sorted(profiles.keys()),
             )
-            return
+            return report
 
         # A two-camera config keeps one profile set per camera. A key picked by name
         # can belong to the other camera's set; use the active camera's own profile for
@@ -833,6 +847,23 @@ class PycromanagerHardware(MicroscopeHardware):
             group = preset_spec.get("group")
             preset = preset_spec.get("preset")
             if group and preset:
+                if turret is not None:
+                    from microscope_control.hardware.objective_change import (
+                        preset_changes_device,
+                    )
+
+                    turns = preset_changes_device(self.core, group, preset, turret[0], turret[1])
+                    if turns is not False:
+                        reason = (
+                            f"it would change {turret[0]}.{turret[1]}"
+                            if turns
+                            else "its settings could not be read, so it might turn the turret"
+                        )
+                        logger.warning(
+                            "Profile preset [%s] '%s' not applied: %s", group, preset, reason
+                        )
+                        report["skipped_presets"].append([group, preset, reason])
+                        continue
                 self.apply_config_preset(group, preset)
 
         # === STEP 3: Switch detector/camera if specified ===
@@ -894,7 +925,12 @@ class PycromanagerHardware(MicroscopeHardware):
         # === STEP 6: Apply mode positions (Z, F stages) ===
         mode_positions = self.settings.get("mode_positions", {})
         mode_pos = mode_positions.get(profile_name)
-        if mode_pos:
+        if mode_pos and not move_stage:
+            logger.info(
+                "Mode positions of '%s' not applied (stage moves not allowed)", profile_name
+            )
+        elif mode_pos:
+            report["stage_moved"] = True
             z_pos = mode_pos.get("z")
             if z_pos is not None:
                 logger.info("Setting mode Z position: %.1f", z_pos)
@@ -915,6 +951,8 @@ class PycromanagerHardware(MicroscopeHardware):
 
         logger.info("Mode setup complete for profile: %s", profile_name)
         self._active_profile = profile_name
+        report["profile"] = profile_name
+        return report
 
     def _disable_all_modality_illuminations(self) -> None:
         """Turn off every illumination source declared in the modalities config.
@@ -2842,4 +2880,66 @@ class PycromanagerHardware(MicroscopeHardware):
             microscope = self.settings.get("microscope")
             if isinstance(microscope, dict):
                 microscope["objective_in_use"] = target_objective
+        if result.status == "changed":
+            result.profile_applied, result.profile_message = self._apply_profile_after_change(
+                target_objective
+            )
         return result
+
+    def _apply_profile_after_change(self, target_objective: Optional[str]):
+        """Apply the active modality's profile for the new objective: lamp, light path, camera.
+
+        Never moves Z or F and never sends a preset that would turn the turret. Applies nothing
+        when no profile is active or none is configured for the new objective and camera.
+
+        Returns:
+            (profile key applied or None, a sentence saying what happened).
+        """
+        from microscope_control.config.profiles import resolve_profile_key
+
+        profiles = self.settings.get("acquisition_profiles") or {}
+        active = getattr(self, "_active_profile", None)
+        unchanged = "The lamp and light path are as they were."
+        if not active or not profiles:
+            return None, f"No acquisition profile is active, so none was applied. {unchanged}"
+        active_key = self._resolve_profile_key(active, profiles) or active
+        modality = (profiles.get(active_key) or {}).get("modality")
+        if not modality:
+            return None, (
+                f"The active profile {active_key} names no modality, so no profile was applied. "
+                f"{unchanged}"
+            )
+        if not target_objective:
+            return (
+                None,
+                f"The new objective is not configured, so no profile was applied. {unchanged}",
+            )
+        detector = getattr(self, "_active_detector_id", None)
+        key = resolve_profile_key(profiles, modality, target_objective, detector)
+        if key is None:
+            return None, (
+                f"No {modality} profile is configured for {target_objective}"
+                + (f" with {detector}" if detector else "")
+                + f", so none was applied. {unchanged}"
+            )
+        slider = self.settings.get("obj_slider")
+        turret = (
+            (slider[0], slider[1])
+            if isinstance(slider, (list, tuple)) and len(slider) == 2
+            else None
+        )
+        try:
+            report = self.apply_mode_setup(key, move_stage=False, turret=turret)
+        except Exception as e:
+            logger.error("Profile %s after the objective change failed: %s", key, e)
+            return None, f"The profile {key} was not applied: {e}"
+        applied = (report or {}).get("profile")
+        if not applied:
+            return None, f"The profile {key} was not applied (see the server log). {unchanged}"
+        message = f"Profile {applied} applied (lamp, light path, camera); Z was not moved by it."
+        skipped = (report or {}).get("skipped_presets") or []
+        if skipped:
+            message += (
+                " Not sent: " + "; ".join(f"[{g}] '{p}' ({why})" for g, p, why in skipped) + "."
+            )
+        return applied, message

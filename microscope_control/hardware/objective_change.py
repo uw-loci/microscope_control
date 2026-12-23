@@ -76,6 +76,8 @@ class ObjectiveChangeResult:
     retract_usable: bool = True
     retract_z_um: Optional[float] = None
     retract_problems: List[str] = field(default_factory=list)
+    profile_applied: Optional[str] = None
+    profile_message: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -117,6 +119,28 @@ def _as_list(values) -> List[str]:
         return [str(v) for v in values]
     except TypeError:
         return [str(values.get(i)) for i in range(int(values.size()))]
+
+
+def preset_changes_device(core, group: str, preset: str, device: str, prop: str) -> Optional[bool]:
+    """Whether applying a Micro-Manager preset would change ``device.prop``.
+
+    Returns:
+        True or False from the preset's settings and the property's current value; None when
+        the preset's settings (or the current value) cannot be read.
+    """
+    try:
+        data = core.get_config_data(group, preset)
+        settings = [data.get_setting(i) for i in range(int(data.size()))]
+        for setting in settings:
+            if (
+                str(setting.get_device_label()) == device
+                and str(setting.get_property_name()) == prop
+            ):
+                return str(setting.get_property_value()) != str(core.get_property(device, prop))
+        return False
+    except Exception as exc:
+        logger.info("Settings of preset [%s] '%s' not readable: %s", group, preset, exc)
+        return None
 
 
 def plan_objective_change(
