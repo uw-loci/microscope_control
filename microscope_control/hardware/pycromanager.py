@@ -2789,6 +2789,33 @@ class PycromanagerHardware(MicroscopeHardware):
             clearance_confirmed=clearance_confirmed,
         )
 
+    def preview_objective_change(
+        self,
+        target_objective: Optional[str],
+        group: Optional[str] = None,
+        preset: Optional[str] = None,
+    ):
+        """What an objective change would do, moving nothing (status ``confirm_needed``).
+
+        Args:
+            target_objective: objective id, or None when a preset names no configured objective.
+            group, preset: the Micro-Manager preset that would turn the turret, or None for a
+                change by turret label.
+        """
+        from microscope_control.hardware.objective_change import change_objective
+
+        return change_objective(
+            self.core,
+            self.settings,
+            target_objective,
+            pause_for_medium=True,
+            preview=True,
+            turn=(lambda: None) if group is not None else None,
+            turn_description=(
+                f"Micro-Manager preset [{group}] '{preset}'" if group is not None else None
+            ),
+        )
+
     def _run_objective_change(self, key, target_objective, turn, turn_description, **flags):
         from microscope_control.hardware.objective_change import change_objective
 

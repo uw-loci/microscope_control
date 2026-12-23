@@ -579,3 +579,25 @@ def test_a_preset_change_through_the_hardware_applies_the_preset_after_the_retra
     assert applied == [("Objective", "20x", [100.0])]
     assert result.status == "changed"
     assert hw.settings["objective_in_use"] == "0.75NA_AIR_20x"
+
+
+def test_a_preview_moves_nothing_and_says_what_would_happen():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(
+        core, ows3_with_test_values(), "1.3NA_OIL_40x", pause_for_medium=True, preview=True
+    )
+    assert result.status == "confirm_needed"
+    assert result.retract_usable and result.retract_z_um == 100.0
+    assert "retract to 100.0 um" in result.message and "air to oil" in result.message
+    assert moving_calls(core) == [] and z_or_focus_calls(core) == []
+
+
+def test_a_preview_without_a_retract_z_names_the_key():
+    core = FakeCore(label="2-", z=1500.0)
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = core
+    hw.settings = without_retract_z()
+    result = hw.preview_objective_change("0.75NA_AIR_20x", "Objective", "20x")
+    assert result.status == "confirm_needed" and not result.retract_usable
+    assert "objective_change_z_um" in result.message
+    assert moving_calls(core) == []

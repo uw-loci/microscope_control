@@ -258,6 +258,7 @@ def change_objective(
     lock=None,
     turn: Optional[Callable[[], None]] = None,
     turn_description: Optional[str] = None,
+    preview: bool = False,
 ) -> ObjectiveChangeResult:
     """Change the objective: retract Z, turn the turret, then return to focus or stay retracted.
 
@@ -279,6 +280,8 @@ def change_objective(
         turn: turns the turret instead of setting obj_slider to the target's turret_label (a
             Micro-Manager preset). The caller has checked that it changes the turret.
         turn_description: what ``turn`` does, for messages.
+        preview: move nothing; return status ``confirm_needed`` describing what the change would
+            do (retract or not, immersion), for a person to confirm first.
 
     Returns:
         ObjectiveChangeResult.
@@ -360,6 +363,22 @@ def change_objective(
 
         medium_change = from_imm is None or to_imm is None or from_imm != to_imm
         change_text = _immersion_text(from_imm, to_imm, from_desc, target_desc)
+        if preview:
+            z_read = _read_z_without_moving(core, plan)
+            if plan.retract_usable:
+                message = (
+                    f"Z will retract to {plan.retract_z} um, away from the sample, then the turret "
+                    f"turns to {target_desc}."
+                )
+            else:
+                message = (
+                    f"No usable safe retract Z ({'; '.join(plan.retract_problems)}), so Z will not be "
+                    "moved. Move the stage or objective by hand until every objective clears the "
+                    f"slide and holder, then confirm to turn the turret to {target_desc}."
+                )
+            if medium_change:
+                message += f" Also: {change_text}; add or clean the medium before confirming."
+            return result("confirm_needed", z_read, None, False, message, medium_change)
         if medium_change and not medium_confirmed and not pause_for_medium:
             raise ObjectiveChangeRefused(
                 f"Objective change refused: {change_text}. A person has to add or clean the "
