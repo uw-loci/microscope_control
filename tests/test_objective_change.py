@@ -145,8 +145,6 @@ def test_the_real_ows3_config_refuses_naming_each_missing_key_or_plans_the_chang
         expected = []
         if not settings.get("obj_slider"):
             expected.append("obj_slider")
-        if focus.get("objective_change_z_um") is None:
-            expected.append("objective_change_z_um")
         if obj.get("turret_label") in (None, ""):
             expected.append("turret_label")
         if obj.get("immersion") is None:
@@ -157,10 +155,12 @@ def test_the_real_ows3_config_refuses_naming_each_missing_key_or_plans_the_chang
             for key in expected:
                 assert key in str(err.value), (obj["id"], key)
         else:
-            plan_objective_change(settings, obj["id"])
+            plan = plan_objective_change(settings, obj["id"])
+            if focus.get("objective_change_z_um") is None:
+                assert any("objective_change_z_um" in p for p in plan.retract_problems)
 
 
-def test_a_missing_retract_z_refuses_and_names_the_key():
+def test_a_missing_retract_z_with_no_person_refuses_and_names_the_key():
     settings = ows3_with_test_values()
     del settings["stage"]["focus"]["objective_change_z_um"]
     core = FakeCore()
@@ -183,7 +183,7 @@ def test_an_unknown_objective_refuses():
     assert moving_calls(core) == []
 
 
-def test_a_retract_z_outside_the_limits_refuses():
+def test_a_retract_z_outside_the_limits_with_no_person_refuses():
     settings = ows3_with_test_values()
     settings["stage"]["focus"]["objective_change_z_um"] = 5000.0
     core = FakeCore()
@@ -406,3 +406,176 @@ def test_the_hardware_method_remembers_the_pre_swap_z_across_the_medium_pause():
     second = hw.swap_objective("1.3NA_OIL_40x", medium_confirmed=True)
     assert second.status == "changed"
     assert hw.core.z_moves() == [100.0, 1530.0]
+
+
+# ------------------------------------------------------------ no usable safe retract Z
+
+
+def without_retract_z() -> dict:
+    settings = ows3_with_test_values()
+    del settings["stage"]["focus"]["objective_change_z_um"]
+    return settings
+
+
+def z_or_focus_calls(core):
+    return [c for c in core.calls if c[0] in ("set_position", "set_focus_device")]
+
+
+def test_without_a_retract_z_a_person_is_asked_and_nothing_moves():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, without_retract_z(), "0.75NA_AIR_20x", pause_for_medium=True)
+    assert result.status == "confirm_needed"
+    assert not result.retract_usable
+    assert any("objective_change_z_um" in p for p in result.retract_problems)
+    assert result.z_um == 1500.0
+    assert "by hand" in result.message
+    assert moving_calls(core) == [] and z_or_focus_calls(core) == []
+
+
+def test_a_retract_z_outside_the_limits_is_asked_about_too():
+    settings = ows3_with_test_values()
+    settings["stage"]["focus"]["objective_change_z_um"] = 5000.0
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, settings, "0.75NA_AIR_20x", pause_for_medium=True)
+    assert result.status == "confirm_needed"
+    assert any("outside" in p for p in result.retract_problems)
+    assert moving_calls(core) == []
+
+
+def test_confirmed_without_a_retract_z_turns_the_turret_only():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(
+        core,
+        without_retract_z(),
+        "0.75NA_AIR_20x",
+        pause_for_medium=True,
+        clearance_confirmed=True,
+    )
+    assert result.status == "changed"
+    assert core.label_sets() == ["3-"]
+    # No Z command and no focus offsets, although both objectives have one.
+    assert z_or_focus_calls(core) == []
+    assert core.z == 1500.0
+    assert "refocus" in result.message
+
+
+def test_a_clearance_confirmation_with_no_person_is_not_honored():
+    core = FakeCore(label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeRefused, match="objective_change_z_um"):
+        change_objective(core, without_retract_z(), "0.75NA_AIR_20x", clearance_confirmed=True)
+    assert moving_calls(core) == []
+
+
+def test_without_a_retract_z_both_questions_come_in_one_reply():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, without_retract_z(), "1.3NA_OIL_40x", pause_for_medium=True)
+    assert result.status == "confirm_needed"
+    assert result.medium_change
+    assert "air to oil" in result.message
+    assert moving_calls(core) == []
+
+
+def test_clearance_alone_does_not_answer_the_immersion_question():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(
+        core, without_retract_z(), "1.3NA_OIL_40x", pause_for_medium=True, clearance_confirmed=True
+    )
+    assert result.status == "medium_needed"
+    assert moving_calls(core) == [] and z_or_focus_calls(core) == []
+
+
+def test_both_confirmed_without_a_retract_z_turns_the_turret_only():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(
+        core,
+        without_retract_z(),
+        "1.3NA_OIL_40x",
+        pause_for_medium=True,
+        clearance_confirmed=True,
+        medium_confirmed=True,
+    )
+    assert result.status == "changed"
+    assert core.label_sets() == ["5-"]
+    assert z_or_focus_calls(core) == []
+
+
+def test_a_failed_turn_without_a_retract_z_never_moves_z():
+    core = FakeCore(label="2-", z=1500.0, fail_on={"set_property": lambda *a: True})
+    with pytest.raises(ObjectiveChangeFailed, match="Z was not moved"):
+        change_objective(
+            core,
+            without_retract_z(),
+            "0.75NA_AIR_20x",
+            pause_for_medium=True,
+            clearance_confirmed=True,
+        )
+    assert z_or_focus_calls(core) == []
+
+
+# ------------------------------------------------------------ a preset turns the turret
+
+
+def test_a_turning_preset_runs_after_the_retract():
+    core = FakeCore(label="2-", z=1500.0)
+    order = []
+
+    def turn():
+        order.append(("preset", len(core.z_moves())))
+        core.label = "3-"
+
+    result = change_objective(
+        core, ows3_with_test_values(), "0.75NA_AIR_20x", turn=turn, turn_description="preset 20x"
+    )
+    assert order == [("preset", 1)]
+    assert core.z_moves() == [100.0, 1512.0]
+    assert core.label_sets() == []
+    assert result.status == "changed"
+
+
+def test_a_turning_preset_without_a_retract_z_waits_for_a_person():
+    core = FakeCore(label="2-", z=1500.0)
+    turned = []
+    result = change_objective(
+        core,
+        without_retract_z(),
+        "0.75NA_AIR_20x",
+        pause_for_medium=True,
+        turn=lambda: turned.append(1),
+    )
+    assert result.status == "confirm_needed"
+    assert turned == [] and moving_calls(core) == []
+
+
+def test_a_turning_preset_with_no_objective_configured_still_asks_about_the_medium():
+    core = FakeCore(label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeRefused, match="not configured|not known"):
+        change_objective(core, ows3_with_test_values(), None, turn=lambda: None)
+    assert moving_calls(core) == []
+
+
+def test_the_hardware_method_records_nothing_while_waiting_for_confirmation():
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = FakeCore(label="2-", z=1500.0)
+    hw.settings = without_retract_z()
+    result = hw.swap_objective("0.75NA_AIR_20x", pause_for_medium=True)
+    assert result.status == "confirm_needed"
+    assert "objective_in_use" not in hw.settings
+    assert hw.settings["microscope"].get("objective_in_use") is None
+
+
+def test_a_preset_change_through_the_hardware_applies_the_preset_after_the_retract():
+    hw = PycromanagerHardware.__new__(PycromanagerHardware)
+    hw.core = FakeCore(label="2-", z=1500.0)
+    applied = []
+
+    def set_config(group, preset):
+        applied.append((group, preset, list(hw.core.z_moves())))
+        hw.core.label = "3-"
+
+    hw.core.set_config = set_config
+    hw.core.wait_for_config = lambda g, p: None
+    hw.settings = ows3_with_test_values()
+    result = hw.change_objective_by_preset("Objective", "20x", "0.75NA_AIR_20x")
+    assert applied == [("Objective", "20x", [100.0])]
+    assert result.status == "changed"
+    assert hw.settings["objective_in_use"] == "0.75NA_AIR_20x"

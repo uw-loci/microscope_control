@@ -2724,18 +2724,21 @@ class PycromanagerHardware(MicroscopeHardware):
         *,
         medium_confirmed: bool = False,
         pause_for_medium: bool = False,
+        clearance_confirmed: bool = False,
     ):
         """Change to an objective: retract Z, turn the turret, return to focus or stay retracted.
 
         See ``hardware/objective_change.py`` for the config keys and the sequence. After a
-        change ``objective_in_use`` (top level and under ``microscope``) names the new objective.
+        completed change ``objective_in_use`` (top level and under ``microscope``) names the new
+        objective.
 
         Args:
             target_objective: objective id from ``hardware.objectives``.
             medium_confirmed: the user has added or cleaned the immersion medium.
-            pause_for_medium: a person can be asked; an immersion change stops after the
-                retract (status ``medium_needed``) and the Z before it is kept for the
-                confirmed call.
+            pause_for_medium: a person can be asked: an immersion change stops (status
+                ``medium_needed``, the Z before it kept for the confirmed call) and a missing safe
+                retract asks for confirmation (status ``confirm_needed``).
+            clearance_confirmed: the person has cleared every objective by hand (no safe retract).
 
         Returns:
             ObjectiveChangeResult.
@@ -2744,11 +2747,54 @@ class PycromanagerHardware(MicroscopeHardware):
             ObjectiveChangeRefused: nothing moved.
             ObjectiveChangeFailed: something moved; the message says where the scope is.
         """
+        return self._run_objective_change(
+            ("objective", target_objective),
+            target_objective,
+            None,
+            None,
+            medium_confirmed=medium_confirmed,
+            pause_for_medium=pause_for_medium,
+            clearance_confirmed=clearance_confirmed,
+        )
+
+    def change_objective_by_preset(
+        self,
+        group: str,
+        preset: str,
+        target_objective: Optional[str],
+        *,
+        medium_confirmed: bool = False,
+        pause_for_medium: bool = False,
+        clearance_confirmed: bool = False,
+    ):
+        """Apply a Micro-Manager preset that turns the objective turret, with the objective-change
+        sequence around it (retract first, or a person's confirmation without a safe retract).
+
+        Args:
+            group: ConfigGroup name.
+            preset: preset name.
+            target_objective: the objective whose ``mm_preset`` this is, or None.
+            medium_confirmed, pause_for_medium, clearance_confirmed: as for :meth:`swap_objective`.
+
+        Returns:
+            ObjectiveChangeResult.
+        """
+        return self._run_objective_change(
+            ("preset", group, preset),
+            target_objective,
+            lambda: self.apply_config_preset(group, preset),
+            f"Micro-Manager preset [{group}] '{preset}'",
+            medium_confirmed=medium_confirmed,
+            pause_for_medium=pause_for_medium,
+            clearance_confirmed=clearance_confirmed,
+        )
+
+    def _run_objective_change(self, key, target_objective, turn, turn_description, **flags):
         from microscope_control.hardware.objective_change import change_objective
 
         pending = getattr(self, "_pending_medium_change", None)
         z_before = None
-        if medium_confirmed and pending and pending.get("target") == target_objective:
+        if flags.get("medium_confirmed") and pending and pending.get("key") == key:
             z_before = pending.get("z_before_um")
         self._pending_medium_change = None
         stage = getattr(self, "_stage", None)
@@ -2756,17 +2802,15 @@ class PycromanagerHardware(MicroscopeHardware):
             self.core,
             self.settings,
             target_objective,
-            medium_confirmed=medium_confirmed,
-            pause_for_medium=pause_for_medium,
             z_before_um=z_before,
             lock=getattr(stage, "lock", None),
+            turn=turn,
+            turn_description=turn_description,
+            **flags,
         )
         if result.status == "medium_needed":
-            self._pending_medium_change = {
-                "target": target_objective,
-                "z_before_um": result.z_before_um,
-            }
-        else:
+            self._pending_medium_change = {"key": key, "z_before_um": result.z_before_um}
+        elif result.status in ("changed", "already_in_place") and target_objective:
             self.settings["objective_in_use"] = target_objective
             microscope = self.settings.get("microscope")
             if isinstance(microscope, dict):

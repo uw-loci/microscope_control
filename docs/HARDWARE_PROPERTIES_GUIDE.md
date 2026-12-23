@@ -304,12 +304,14 @@ hardware:
       focus_offset_um: <measured>       # optional parfocal offset
 ```
 
-- **Missing or invalid keys refuse the change before anything moves.** The message names each key that is absent or invalid, for example `stage.focus.objective_change_z_um is not set`. Measure `objective_change_z_um` and the focus offsets on the rig and record them in the scope YAML; the change does not guess them.
+- **Missing or invalid keys refuse the change before anything moves**: `obj_slider`, the target objective, its `turret_label` and its `immersion`. The message names each one.
+- **No usable safe retract** (`stage.focus.objective_change_z_um` missing or outside `stage.limits.z_um`, or no `stage.z_stage` or `retract_sign`): nothing moves until a person confirms. With `pause_for_medium=True` the result has status `confirm_needed`, the reasons in `retract_problems` and the Z read without moving; calling again with `clearance_confirmed=True` (the person has moved Z by hand so every objective clears the slide) turns the turret and never commands Z, so no focus offsets are applied and the user refocuses. Without `pause_for_medium` (a script) the change is refused, naming the missing key. When an immersion change is due too, the same `confirm_needed` result says so, and both `clearance_confirmed` and `medium_confirmed` are needed. Measure `objective_change_z_um` and the focus offsets on the rig and record them in the scope YAML; the change does not guess them.
+- **Micro-Manager presets:** `change_objective_by_preset(group, preset, objective)` runs the same sequence with the preset in place of the turret move (the command server uses it when an objective's preset turns the turret).
 - **Sequence:** the turret position is read and the target label is checked against the allowed values. Z is retracted (unless it is already at or beyond the retract Z), the turret turns, and the new label is read back. Z then returns to (Z before the change) + (target offset - previous offset), but only when both objectives have a `focus_offset_um` and that Z lies inside `stage.limits.z_um`. Otherwise Z stays retracted and the result says to refocus.
 - **Already in place:** when the turret already shows the target, nothing moves and the result status is `already_in_place`.
 - **Immersion changes:** a change between immersions (or from a turret position that holds no configured objective) is refused unless a person has added or cleaned the medium. Pass `pause_for_medium=True` to stop after the retract with status `medium_needed`, then call again with `medium_confirmed=True` to turn the turret; the Z from before the first call is kept for the return move.
 - **Failures:** if the turret or Z move fails after something has moved, the error (`ObjectiveChangeFailed`) states whether Z is retracted and where the turret reads. A failed return move goes back to the retract Z.
-- On success the scope's `objective_in_use` (top level and under `microscope`) is set to the new objective.
+- After a completed change (not while waiting for a confirmation) the scope's `objective_in_use` (top level and under `microscope`) is set to the new objective.
 
 ### Hardware Health (`hardware/health.py`)
 
