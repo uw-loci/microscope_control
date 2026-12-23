@@ -743,3 +743,92 @@ def test_the_profile_skips_a_preset_that_turns_the_turret_and_the_mode_z():
     assert report["profile"] == "Brightfield_20x"
     assert report["skipped_presets"] == [["Objective", "20x", "it would change Nosepiece.Label"]]
     assert report["stage_moved"] is False
+
+
+# ------------------------------------------------------------ the retract is read back
+
+
+class StallingCore(FakeCore):
+    """A focus drive that stops short of the commanded Z (stalled or limited)."""
+
+    def __init__(self, stop_at, **kw):
+        super().__init__(**kw)
+        self.stop_at = stop_at
+
+    def set_position(self, z):
+        self.calls.append(("set_position", z))
+        self.z = self.stop_at
+
+
+def test_a_retract_that_does_not_arrive_stops_before_the_turret():
+    core = StallingCore(stop_at=900.0, label="2-", z=1500.0)
+    with pytest.raises(ObjectiveChangeFailed, match="900.0") as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.label_sets() == []
+    assert not err.value.retracted
+    assert err.value.z_um == 900.0
+    assert "turret was not turned" in str(err.value)
+
+
+def test_an_unreadable_z_after_the_retract_stops_before_the_turret():
+    core = FakeCore(label="2-", z=1500.0)
+    reads = []
+
+    def get_position():
+        reads.append(1)
+        if len(reads) > 1:
+            raise RuntimeError("ZDrive did not answer")
+        return 1500.0
+
+    core.get_position = get_position
+    with pytest.raises(ObjectiveChangeFailed) as err:
+        change_objective(core, ows3_with_test_values(), "0.75NA_AIR_20x")
+    assert core.label_sets() == []
+    assert not err.value.retracted
+
+
+def test_a_preset_turn_waits_for_the_retract_to_be_read_back():
+    core = StallingCore(stop_at=900.0, label="2-", z=1500.0)
+    turned = []
+    with pytest.raises(ObjectiveChangeFailed):
+        change_objective(
+            core, ows3_with_test_values(), "0.75NA_AIR_20x", turn=lambda: turned.append(1)
+        )
+    assert turned == []
+
+
+def test_the_confirmed_call_after_a_medium_pause_checks_the_retract_again():
+    settings = ows3_with_test_values()
+    core = FakeCore(label="2-", z=1500.0)
+    first = change_objective(core, settings, "1.3NA_OIL_40x", pause_for_medium=True)
+    assert first.status == "medium_needed"
+    # Someone moved the focus toward the sample during the pause, and now the drive stalls.
+    stalled = StallingCore(stop_at=700.0, label="2-", z=1400.0)
+    with pytest.raises(ObjectiveChangeFailed):
+        change_objective(
+            stalled, settings, "1.3NA_OIL_40x", medium_confirmed=True, z_before_um=first.z_before_um
+        )
+    assert stalled.label_sets() == []
+
+
+# ------------------------------------------------------------ which way is away from the sample
+
+
+def test_the_confirmation_says_which_way_z_moves_away_from_the_sample():
+    core = FakeCore(label="2-", z=1500.0)
+    result = change_objective(core, without_retract_z(), "0.75NA_AIR_20x", pause_for_medium=True)
+    assert "a lower Z moves the objective away from the sample" in result.message
+    assert result.retract_sign == "negative"
+    assert "lower the stage" not in result.message.lower()
+    settings = without_retract_z()
+    settings["stage"]["focus"]["retract_sign"] = "positive"
+    result = change_objective(FakeCore(), settings, "0.75NA_AIR_20x", pause_for_medium=True)
+    assert "a higher Z moves the objective away from the sample" in result.message
+
+
+def test_without_a_retract_sign_the_direction_is_said_to_be_unknown():
+    settings = without_retract_z()
+    del settings["stage"]["focus"]["retract_sign"]
+    result = change_objective(FakeCore(), settings, "0.75NA_AIR_20x", pause_for_medium=True)
+    assert "not configured" in result.message and "retract_sign" in result.message
+    assert result.retract_sign is None

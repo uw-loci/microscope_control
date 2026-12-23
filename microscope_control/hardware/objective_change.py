@@ -76,6 +76,7 @@ class ObjectiveChangeResult:
     retract_usable: bool = True
     retract_z_um: Optional[float] = None
     retract_problems: List[str] = field(default_factory=list)
+    retract_sign: Optional[str] = None
     profile_applied: Optional[str] = None
     profile_message: str = ""
 
@@ -259,6 +260,27 @@ def _is_retracted(plan: _Plan, z: float) -> bool:
     return z >= plan.retract_z
 
 
+def away_from_sample_text(retract_sign: Optional[str]) -> str:
+    """Which way Z moves the objective away from the sample, from stage.focus.retract_sign."""
+    if retract_sign == "negative":
+        return "On this microscope, a lower Z moves the objective away from the sample."
+    if retract_sign == "positive":
+        return "On this microscope, a higher Z moves the objective away from the sample."
+    return (
+        "Which way Z moves the objective away from the sample is not configured "
+        "(stage.focus.retract_sign); find out before moving the focus."
+    )
+
+
+def _clearance_text(plan: "_Plan", target_desc: str) -> str:
+    return (
+        f"No usable safe retract Z ({'; '.join(plan.retract_problems)}), so Z will not be moved. "
+        "Move the focus by hand, away from the sample, until every objective clears the slide and "
+        f"holder, then confirm to turn the turret to {target_desc}. "
+        + away_from_sample_text(plan.retract_sign if plan.retract_sign in RETRACT_SIGNS else None)
+    )
+
+
 def _immersion_text(from_imm, to_imm, from_desc: str, target_desc: str) -> str:
     if from_imm is None:
         return (
@@ -297,7 +319,8 @@ def change_objective(
         pause_for_medium: a person can be asked. An immersion change then stops with status
             ``medium_needed``, and a missing safe retract with ``confirm_needed``. Without it,
             both are refused before anything moves.
-        clearance_confirmed: a person has moved Z by hand so every objective clears the slide;
+        clearance_confirmed: a person has moved the focus by hand, away from the sample, so every
+            objective clears the slide;
             only honored with ``pause_for_medium``.
         z_before_um: the Z before the change, when an earlier call already retracted.
         lock: held for the whole motion (the stage lock).
@@ -373,6 +396,7 @@ def change_objective(
                 retract_usable=plan.retract_usable,
                 retract_z_um=plan.retract_z if plan.retract_usable else None,
                 retract_problems=list(plan.retract_problems),
+                retract_sign=plan.retract_sign if plan.retract_sign in RETRACT_SIGNS else None,
             )
 
         if turn is None and current_label == target_label:
@@ -395,11 +419,7 @@ def change_objective(
                     f"turns to {target_desc}."
                 )
             else:
-                message = (
-                    f"No usable safe retract Z ({'; '.join(plan.retract_problems)}), so Z will not be "
-                    "moved. Move the stage or objective by hand until every objective clears the "
-                    f"slide and holder, then confirm to turn the turret to {target_desc}."
-                )
+                message = _clearance_text(plan, target_desc)
             if medium_change:
                 message += f" Also: {change_text}; add or clean the medium before confirming."
             return result("confirm_needed", z_read, None, False, message, medium_change)
@@ -417,11 +437,7 @@ def change_objective(
                     "stage.focus.objective_change_z_um, or change objectives from QPSC."
                 )
             z_read = _read_z_without_moving(core, plan)
-            message = (
-                f"No usable safe retract Z ({reason}), so Z will not be moved. Move the stage or "
-                f"objective by hand until every objective clears the slide and holder, then confirm "
-                f"to turn the turret to {target_desc}."
-            )
+            message = _clearance_text(plan, target_desc)
             if medium_change:
                 message += f" Also: {change_text}; add or clean the medium before confirming."
             return result("confirm_needed", z_read, z_before_um, False, message, medium_change)
@@ -458,7 +474,13 @@ def change_objective(
                 logger.info("Objective change: retracting Z to %.2f um", plan.retract_z)
                 core.set_position(plan.retract_z)
                 core.wait_for_device(plan.z_device)
-                z_now = plan.retract_z
+                z_now = None
+                z_now = _number(core.get_position())
+                if z_now is None or not _is_retracted(plan, z_now):
+                    raise RuntimeError(
+                        f"Z reads {z_now} um after the retract to {plan.retract_z} um, not at or beyond "
+                        "it on the retract side; the turret was not turned"
+                    )
             retracted = True
 
             if medium_change and not medium_confirmed:

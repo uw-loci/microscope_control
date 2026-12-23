@@ -2776,7 +2776,8 @@ class PycromanagerHardware(MicroscopeHardware):
             pause_for_medium: a person can be asked: an immersion change stops (status
                 ``medium_needed``, the Z before it kept for the confirmed call) and a missing safe
                 retract asks for confirmation (status ``confirm_needed``).
-            clearance_confirmed: the person has cleared every objective by hand (no safe retract).
+            clearance_confirmed: the person has moved the focus by hand, away from the sample, so
+                every objective clears the slide (no safe retract).
 
         Returns:
             ObjectiveChangeResult.
