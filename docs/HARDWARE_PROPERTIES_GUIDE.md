@@ -285,7 +285,7 @@ reconstruction:
 
 ### Motorized Objective Change (`hardware/objective_change.py`)
 
-`PycromanagerHardware.swap_objective(target_objective)` retracts the objective away from the sample, turns the turret, and returns Z to focus. It replaces the old `objective_swap_sequences` config, which is no longer read. The change needs these keys in the scope YAML:
+`PycromanagerHardware.swap_objective(target_objective)` retracts the objective away from the sample, turns the turret, and returns Z to focus. It replaces the old `objective_swap_sequences` config, which is no longer read. The change reads these keys from the scope YAML; the retract keys (`stage.z_stage`, `retract_sign`, `objective_change_z_um`) are needed for Z to move, and a missing one makes the change ask a person to confirm instead (see below):
 
 ```yaml
 obj_slider: [Nosepiece, Label]          # turret device and property
