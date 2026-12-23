@@ -39,7 +39,7 @@ configured in Micro-Manager with individual channel control support (PR #781).
 import csv
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -456,9 +456,18 @@ class JAIWhiteBalanceCalibrator:
         logger.info(f"R/B analog gain range: {rb_min:.2f} to {rb_max:.2f}x")
 
         # target_value and saturation_threshold are on a 0-255 scale; the frames may not be.
+        # The tolerances are counts on that scale too; target_value stays as given, for the record.
         frame_full_scale = self._frame_full_scale()
         target = scale_from_8_bit(config.target_value, frame_full_scale)
-        logger.info(f"Frame full scale: {frame_full_scale:.0f} (target {target:.1f})")
+        config = replace(
+            config,
+            tolerance=scale_from_8_bit(config.tolerance, frame_full_scale),
+            coarse_tolerance=scale_from_8_bit(config.coarse_tolerance, frame_full_scale),
+        )
+        logger.info(
+            f"Frame full scale: {frame_full_scale:.0f} (target {target:.1f}, "
+            f"tolerance {config.tolerance:.1f}, coarse tolerance {config.coarse_tolerance:.1f})"
+        )
 
         restore_z_callback = None
         original_ppm_angle = None
@@ -1231,8 +1240,10 @@ class JAIWhiteBalanceCalibrator:
 
         Returns:
             Tuple of (means, saturation_pct) - both dicts with 'red', 'green', 'blue' keys.
-            Means are black-level-subtracted. Saturation is percentage of pixels >= 255.
+            Means are black-level-subtracted. Saturation is the percentage of pixels at
+            the frame's full scale (255 for 8-bit frames; see _full_scale_of).
         """
+        full_scale = self._full_scale_of(img)
         total_pixels = img.shape[0] * img.shape[1]
         means = {}
         saturation_pct = {}
@@ -1240,7 +1251,7 @@ class JAIWhiteBalanceCalibrator:
             channel_data = img[:, :, i]
             means[ch] = float(np.mean(channel_data)) - self._black_levels.get(ch, 0)
             means[ch] = max(0.0, means[ch])
-            saturated_count = int(np.sum(channel_data >= 255))
+            saturated_count = int(np.sum(channel_data >= full_scale))
             saturation_pct[ch] = 100.0 * saturated_count / total_pixels
         return means, saturation_pct
 
@@ -1265,11 +1276,7 @@ class JAIWhiteBalanceCalibrator:
     def _frame_full_scale(self) -> float:
         """The largest value a pixel of the camera's frames can hold right now.
 
-        Snaps one frame for its type. 255 for 8-bit frames. For wider frames: 65535 when
-        the camera class rescales its frames to full 16-bit, else 2**bits - 1 with bits the
-        smaller of Micro-Manager's image bit depth (one Core call) and the significant bits
-        on record for this camera (microscope_imageprocessing.saturation), whichever are
-        known.
+        Snaps one frame and returns _full_scale_of it.
 
         Raises:
             RuntimeError: no frame, or wider-than-8-bit frames whose depth is not known.
@@ -1277,6 +1284,19 @@ class JAIWhiteBalanceCalibrator:
         img, _ = self.hardware.snap_image()
         if img is None:
             raise RuntimeError("Failed to capture image")
+        return self._full_scale_of(img)
+
+    def _full_scale_of(self, img: np.ndarray) -> float:
+        """The largest value a pixel of this frame can hold.
+
+        255 for 8-bit frames. For wider frames: 65535 when the camera class rescales its
+        frames to full 16-bit, else 2**bits - 1 with bits the smaller of Micro-Manager's
+        image bit depth (one Core call) and the significant bits on record for this camera
+        (microscope_imageprocessing.saturation), whichever are known.
+
+        Raises:
+            RuntimeError: a wider-than-8-bit frame whose depth is not known.
+        """
         dtype = np.asarray(img).dtype
         if dtype == np.uint8:
             return 255.0
@@ -1786,9 +1806,10 @@ class JAIWhiteBalanceCalibrator:
                     g_mean = float(np.mean(img[:, :, 1]))
                     b_mean = float(np.mean(img[:, :, 2]))
                     total_px = img.shape[0] * img.shape[1]
-                    r_sat = 100.0 * np.sum(img[:, :, 0] >= 255) / total_px
-                    g_sat = 100.0 * np.sum(img[:, :, 1] >= 255) / total_px
-                    b_sat = 100.0 * np.sum(img[:, :, 2] >= 255) / total_px
+                    top = self._full_scale_of(img)
+                    r_sat = 100.0 * np.sum(img[:, :, 0] >= top) / total_px
+                    g_sat = 100.0 * np.sum(img[:, :, 1] >= top) / total_px
+                    b_sat = 100.0 * np.sum(img[:, :, 2] >= top) / total_px
                     logger.info(
                         f"Verification image: Mean R={r_mean:.1f}, G={g_mean:.1f}, "
                         f"B={b_mean:.1f} | "
@@ -1844,13 +1865,19 @@ class JAIWhiteBalanceCalibrator:
 
         # Top row: Capture final image and show histograms
         img, _ = self.hardware.snap_image()
+        # target_value is on the 0-255 scale; the plots are in the frames' own counts.
+        plot_target = (
+            scale_from_8_bit(config.target_value, self._full_scale_of(img))
+            if img is not None
+            else config.target_value
+        )
         if img is not None:
             colors = ["red", "green", "blue"]
             for i, (ax, color) in enumerate(zip(axes[0], colors)):
                 channel_data = img[:, :, i].flatten()
                 ax.hist(channel_data, bins=50, color=color, alpha=0.7)
                 ax.axvline(result.final_means[color], color="black", linestyle="--", linewidth=2)
-                ax.axvline(config.target_value, color="gray", linestyle=":", linewidth=2)
+                ax.axvline(plot_target, color="gray", linestyle=":", linewidth=2)
                 ax.set_title(f"{color.capitalize()} Channel")
                 ax.set_xlabel("Intensity")
                 ax.set_ylabel("Count")
@@ -1861,11 +1888,11 @@ class JAIWhiteBalanceCalibrator:
             for i, (ax, color) in enumerate(zip(axes[1], ["red", "green", "blue"])):
                 intensities = [d[f"{color}_intensity"] for d in self._convergence_log.iterations]
                 ax.plot(iterations, intensities, f"{color[0]}-o", linewidth=2)
-                ax.axhline(config.target_value, color="gray", linestyle="--", linewidth=1)
+                ax.axhline(plot_target, color="gray", linestyle="--", linewidth=1)
                 ax.fill_between(
                     iterations,
-                    config.target_value - config.tolerance,
-                    config.target_value + config.tolerance,
+                    plot_target - config.tolerance,
+                    plot_target + config.tolerance,
                     alpha=0.2,
                     color="gray",
                 )
@@ -1880,7 +1907,7 @@ class JAIWhiteBalanceCalibrator:
             any_saturated = False
             for i, ch in enumerate(["red", "green", "blue"]):
                 ch_mean = result.final_means[ch]
-                sat_count = int(np.sum(img[:, :, i] >= 255))
+                sat_count = int(np.sum(img[:, :, i] >= self._full_scale_of(img)))
                 sat_pct = 100.0 * sat_count / total_px
                 if sat_pct > 1.0:
                     any_saturated = True

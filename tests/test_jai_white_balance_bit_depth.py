@@ -77,3 +77,34 @@ def test_the_target_and_the_saturation_limit_are_scaled_from_the_8_bit_scale():
     assert scale_from_8_bit(180.0, 255.0) == 180.0
     assert scale_from_8_bit(180.0, 4095.0) == pytest.approx(180.0 * 4095 / 255)
     assert scale_from_8_bit(250.0, 65535.0) == pytest.approx(250.0 * 257)
+
+
+def _stats(frame, core_bits):
+    made = calibrator(frame, core_bits=core_bits)
+    made._black_levels = {"red": 0.0, "green": 0.0, "blue": 0.0}
+    return made._compute_image_stats(frame)
+
+
+def test_bright_12_bit_pixels_are_not_counted_as_saturated():
+    # Saturated pixels were counted as ">= 255", which is nearly every pixel of a 12-bit frame.
+    frame = np.full((4, 4, 3), 3000, np.uint16)
+    _, saturated = _stats(frame, core_bits=12)
+    assert saturated == {"red": 0.0, "green": 0.0, "blue": 0.0}
+    frame[..., 0] = 4095
+    _, saturated = _stats(frame, core_bits=12)
+    assert saturated == {"red": 100.0, "green": 0.0, "blue": 0.0}
+
+
+def test_8_bit_saturation_is_still_counted_at_255():
+    frame = np.full((4, 4, 3), 254, np.uint8)
+    frame[0, 0, 1] = 255
+    _, saturated = _stats(frame, core_bits=None)
+    assert saturated == {"red": 0.0, "green": 100.0 / 16, "blue": 0.0}
+
+
+def test_calibrate_scales_its_tolerances_with_the_target():
+    source = inspect.getsource(JAIWhiteBalanceCalibrator.calibrate)
+    assert "tolerance=scale_from_8_bit(config.tolerance, frame_full_scale)" in source
+    assert "coarse_tolerance=scale_from_8_bit(config.coarse_tolerance, frame_full_scale)" in source
+    whole = inspect.getsource(JAIWhiteBalanceCalibrator)
+    assert ">= 255" not in whole
