@@ -379,7 +379,7 @@ The convergence loop targets the channel **mean** intensity, and Phase 0 de-satu
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
 | `enable_peak_declip` | `True` | Enable post-convergence peak monitoring and backoff |
-| `max_saturated_pct` | `0.5` | Maximum fraction of pixels at 255 before backoff engages (%) |
+| `max_saturated_pct` | `0.5` | Maximum fraction of pixels at saturation (255 on 8-bit frames; the frame's full scale, e.g. 4095 for 12-bit, on wider frames) before backoff engages (%) |
 | `declip_backoff` | `0.85` | Multiplier applied per de-clip step (exposure first, then gain) |
 | `max_declip_iterations` | `12` | Safety cap on de-clip iterations (exposure phase + gain fallback) |
 
